@@ -56,7 +56,8 @@ deploy() {
     release_tag="$(date +%Y%m%d-%H%M%S)"
 
     echo "Building ${IMAGE_REPO}:${release_tag}"
-    docker build -t "${IMAGE_REPO}:${release_tag}" .
+    # Rebuild the runtime stage uncached so apt-get upgrade picks up new Debian fixes
+    docker build --no-cache-filter runtime -t "${IMAGE_REPO}:${release_tag}" .
 
     echo "Tagging stable image ${IMAGE_REPO}:${STABLE_TAG}"
     docker tag "${IMAGE_REPO}:${release_tag}" "${IMAGE_REPO}:${STABLE_TAG}"

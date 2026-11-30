@@ -98,6 +98,8 @@ jobs:
         tags: qr-service:test
         cache-from: type=gha
         cache-to: type=gha,mode=max
+        # Re-run the runtime stage's apt-get upgrade instead of reusing a cached layer
+        no-cache-filters: runtime
 
     - name: Test Docker image
       run: |
