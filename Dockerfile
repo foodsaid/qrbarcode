@@ -8,7 +8,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --user --require-hashes -r requirements.txt
 
 # Final production image
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
+FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS runtime
 
 # Python runtime optimizations: unbuffered logs, no .pyc files
 ENV PYTHONUNBUFFERED=1 \
@@ -17,7 +17,8 @@ ENV PYTHONUNBUFFERED=1 \
 # Drop pip and the ensurepip wheels: unused at runtime, and their vendored packages
 # (urllib3, msgpack, setuptools) are the image's only scanner findings.
 # Apply pending Debian security updates first: the upstream image can lag behind fixed
-# packages (e.g. zlib1g), which the Trivy image scan rejects.
+# packages (e.g. zlib1g), which the Trivy image scan rejects. Builds skip the layer cache
+# for this stage (--no-cache-filter runtime) so the upgrade runs every time.
 # Then create the non-root user. Python dependencies come from the builder.
 RUN apt-get update && \
     apt-get upgrade -y --no-install-recommends && \

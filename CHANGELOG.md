@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Docker builds (CI and `scripts/deploy_local.sh`) no longer reuse a cached `apt-get upgrade` layer: the runtime stage is rebuilt uncached (`--no-cache-filter runtime`), so Debian security fixes released after the last build are applied (e.g. CVE-2026-124851 in `libzstd1`, which the Trivy scan caught while the cached image still had the old package)
+
 ## [0.2.2] - 2026-11-18
 
 ### Security
