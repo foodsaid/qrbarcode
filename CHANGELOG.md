@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI, `make` and pre-commit now run flake8, black, isort, mypy and bandit on every module and `scripts/`, not only `main.py`
 
 ### Changed
+- gunicorn 26.2.0 → 27.0.1 (locked with `make lock`, so `pip` stays pinned in the dev lock; replaces Dependabot #35/#36, which dropped it)
 - `/metrics` returns Prometheus text format: `qr_http_requests_total{endpoint,status}`, `qr_render_seconds{type}`, `qr_build_info`, and is no longer in the public OpenAPI spec
 - Request IDs: every response has `X-Request-ID` (the caller's if well-formed, else Cloudflare's `Cf-Ray`, else a new one) and every app and access log line carries it
 - `LOG_FORMAT=json` writes app and gunicorn access logs as one JSON object per line (compose default); `text` stays the default outside compose
