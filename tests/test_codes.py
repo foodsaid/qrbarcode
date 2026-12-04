@@ -266,3 +266,9 @@ class TestPixelLimit:
             modules = len(barcode.get("code128", "ORDER-2026-0001").build()[0])
             expected = modules * scale + 2 * codes.BARCODE_QUIET_ZONE * codes.BARCODE_DPI / 25.4
             assert abs(width - expected) <= 2
+
+    @pytest.mark.parametrize("text", [True, False])
+    def test_code128_one_pixel_per_module(self, text):
+        """Test scale=1 renders and scans (python-barcode used to fail on 1 px modules)."""
+        png = render("barcode", "ORDER-2026-0001", RenderOptions(scale=1, text=text))[0]
+        assert decode(png).text == "ORDER-2026-0001"

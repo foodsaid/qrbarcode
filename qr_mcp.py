@@ -8,15 +8,20 @@ directly. Signing is deliberately not exposed: the private key stays on the HTTP
     python qr_mcp.py
 
 Verification keys (optional), first match wins:
-    QR_SIGNING_JWKS            path or https URL of a JWKS (/.well-known/qr-signing-keys.json)
+    QR_SIGNING_JWKS            path or https URL of a JWKS (/.well-known/qr-signing-keys.json);
+                               a URL is fetched at most every JWKS_CACHE_SECONDS, without
+                               following redirects
     SIGNING_PUBLIC_KEY_FILES   comma-separated PEM public keys
+    SIGNING_ALLOWED_HOSTS      comma-separated hosts a valid code must point to (optional)
 """
 
 import json
 import os
+import time
+import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from typing import Dict, Iterator, Literal, Optional, TypedDict, Union
+from typing import Dict, Iterator, Literal, Optional, Tuple, TypedDict, Union
 
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -68,16 +73,43 @@ def tool_errors() -> Iterator[None]:
         raise ToolError(e.public_message) from None
 
 
+JWKS_CACHE_SECONDS = 300
+_jwks_cache: Dict[str, Tuple[float, dict]] = {}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so a JWKS URL can never be downgraded to http or moved elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Turn every redirect into an error."""
+        raise urllib.error.HTTPError(req.full_url, code, "JWKS redirects are refused", headers, fp)
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def fetch_jwks(url: str) -> dict:
+    """JWKS from an https URL, cached for JWKS_CACHE_SECONDS."""
+    now = time.monotonic()
+    cached = _jwks_cache.get(url)
+    if cached and now - cached[0] < JWKS_CACHE_SECONDS:
+        return cached[1]
+    with _opener.open(url, timeout=10) as response:  # nosec B310 - https only, no redirects
+        jwks: dict = json.load(response)
+    _jwks_cache[url] = (now, jwks)
+    return jwks
+
+
 def load_keyring() -> signing.KeyRing:
     """Public keys for verify_signed_code, from QR_SIGNING_JWKS or SIGNING_PUBLIC_KEY_FILES."""
     source = os.environ.get("QR_SIGNING_JWKS", "").strip()
+    hosts = os.environ.get("SIGNING_ALLOWED_HOSTS", "")
     if source.startswith("https://"):
-        with urllib.request.urlopen(source, timeout=10) as response:  # nosec B310 - https only
-            return signing.KeyRing.from_jwks(json.load(response))
+        return signing.KeyRing.from_jwks(fetch_jwks(source), hosts)
     if source:
         with open(source, encoding="utf-8") as handle:
-            return signing.KeyRing.from_jwks(json.load(handle))
-    return signing.KeyRing.from_files("", os.environ.get("SIGNING_PUBLIC_KEY_FILES", ""))
+            return signing.KeyRing.from_jwks(json.load(handle), hosts)
+    return signing.KeyRing.from_files("", os.environ.get("SIGNING_PUBLIC_KEY_FILES", ""), hosts)
 
 
 def _image(data: bytes, mimetype: str) -> Union[Image, str]:
@@ -212,9 +244,9 @@ def build_gs1_digital_link(
 def verify_signed_code(url: str) -> Verification:
     """Check the signature of a scanned code URL ending in `&kid=...&sig=...`.
 
-    Returns `valid`, a `reason` (ok, unknown key id, signature does not match, not a signed
-    URL), the key id, the URL without the signature, and its GS1 AIs when it is a valid
-    GS1 Digital Link. A valid signature proves the data was issued by the key holder; it
+    Returns `valid`, a `reason` (ok, unknown key id, signature does not match, host not allowed,
+    not a signed URL), the key id, the URL without the signature, and its GS1 AIs when it is
+    a valid GS1 Digital Link. A valid signature proves the data was issued by the key holder; it
     cannot tell an original label from a photocopy. Needs QR_SIGNING_JWKS or
     SIGNING_PUBLIC_KEY_FILES to be configured, otherwise every code is "unknown key id".
     """

@@ -8,11 +8,12 @@ import io
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Mapping, Tuple, Union
+from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
-from flask import Flask, Response, jsonify, redirect, request, send_file
+from flask import Flask, Response, abort, jsonify, redirect, request, send_file
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -20,6 +21,7 @@ from werkzeug.wrappers import Response as WerkzeugResponse
 
 import codes
 import gs1
+import observability
 import signing
 
 # Built from GS1 fields (gtin, batch, serial, dates) instead of `content`
@@ -44,11 +46,19 @@ class Config:
     # X-Forwarded-For / X-Forwarded-Proto are trusted so rate limits count real client IPs.
     # Only set this when the port is reachable through those proxies alone.
     PROXY_COUNT: int = 0
-    # Signed codes: PEM private key (Docker secret), retired public keys, API key hashes
+    # Signed codes: PEM private key (Docker secret), retired public keys, and the systems
+    # allowed to call /sign (label:scrypt$salt$hash entries from scripts/gen_api_key.py)
     SIGNING_KEY_FILE: str = ""
     SIGNING_PUBLIC_KEY_FILES: str = ""
-    SIGNING_API_KEY_HASHES: str = ""
+    SIGNING_CALLERS: str = ""
+    # Hosts that /sign may sign and /verify accepts (comma-separated); empty = any https host
+    SIGNING_ALLOWED_HOSTS: str = ""
     SIGN_RATE_LIMIT: str = "30 per minute"
+    # Refuse /sign for requests that came through a reverse proxy (Cloudflare Tunnel, nginx):
+    # signing is then only reachable from the internal Docker network / localhost
+    SIGN_INTERNAL_ONLY: bool = False
+    # "text" (default) or "json" (one object per line, for log shippers)
+    LOG_FORMAT: str = "text"
     # API docs servers. Empty host = no servers list, so Swagger UI calls the docs page's own
     # scheme and host. Schemes only apply when SWAGGER_HOST is set; the first is the default.
     SWAGGER_HOST: str = ""
@@ -66,10 +76,19 @@ class Config:
         self.SIGNING_PUBLIC_KEY_FILES = os.environ.get(
             "SIGNING_PUBLIC_KEY_FILES", self.SIGNING_PUBLIC_KEY_FILES
         )
-        self.SIGNING_API_KEY_HASHES = os.environ.get(
-            "SIGNING_API_KEY_HASHES", self.SIGNING_API_KEY_HASHES
+        if os.environ.get("SIGNING_API_KEY_HASHES"):
+            # The SHA-256 format is gone; fail loudly instead of rejecting every caller later
+            raise RuntimeError(
+                "SIGNING_API_KEY_HASHES is no longer supported: issue new keys with "
+                "scripts/gen_api_key.py and set SIGNING_CALLERS instead"
+            )
+        self.SIGNING_CALLERS = os.environ.get("SIGNING_CALLERS", self.SIGNING_CALLERS)
+        self.SIGNING_ALLOWED_HOSTS = os.environ.get(
+            "SIGNING_ALLOWED_HOSTS", self.SIGNING_ALLOWED_HOSTS
         )
         self.SIGN_RATE_LIMIT = os.environ.get("SIGN_RATE_LIMIT", self.SIGN_RATE_LIMIT)
+        self.SIGN_INTERNAL_ONLY = os.environ.get("SIGN_INTERNAL_ONLY", "false").lower() == "true"
+        self.LOG_FORMAT = os.environ.get("LOG_FORMAT", self.LOG_FORMAT).lower()
         self.SWAGGER_HOST = os.environ.get("SWAGGER_HOST", self.SWAGGER_HOST)
         schemes_env = os.environ.get("SWAGGER_SCHEMES")
         if schemes_env:
@@ -98,8 +117,11 @@ limiter = Limiter(
     storage_uri="memory://",
 )
 
-# Fails at startup if a configured key file is missing or not Ed25519
-keyring = signing.KeyRing.from_files(config.SIGNING_KEY_FILE, config.SIGNING_PUBLIC_KEY_FILES)
+# Fail at startup if a configured key file is missing or not Ed25519, or a caller entry is bad
+callers = signing.parse_callers(config.SIGNING_CALLERS)
+keyring = signing.KeyRing.from_files(
+    config.SIGNING_KEY_FILE, config.SIGNING_PUBLIC_KEY_FILES, config.SIGNING_ALLOWED_HOSTS
+)
 
 # OpenAPI spec, hand-maintained in openapi.json; /docs renders it with the vendored Swagger UI
 OPENAPI_SPEC: Dict[str, Any] = json.loads(
@@ -108,10 +130,11 @@ OPENAPI_SPEC: Dict[str, Any] = json.loads(
 OPENAPI_SPEC["info"]["version"] = __version__
 
 # Configure logging
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
+observability.configure_logging(config.LOG_FORMAT)
+metrics_registry = observability.Metrics()
 logger = logging.getLogger(__name__)
+if keyring.can_sign and not keyring.allowed_hosts:
+    logger.warning("SIGNING_ALLOWED_HOSTS is not set: /sign will sign URLs on any https host")
 # Never log request content or query strings: they may carry order or customer data.
 
 
@@ -158,17 +181,13 @@ def health_check() -> Tuple[str, int]:
 @app.route("/metrics")
 @limiter.exempt
 def metrics() -> Response:
-    """Report service status, version and effective limits."""
-    return jsonify(
-        {
-            "status": "healthy",
-            "version": __version__,
-            "config": {
-                "max_content_length": config.MAX_CONTENT_LENGTH,
-                "rate_limit": config.RATE_LIMIT if config.RATE_LIMIT_ENABLED else "disabled",
-                "allowed_types": list(config.ALLOWED_TYPES),
-            },
-        }
+    """Prometheus metrics; internal only (404 for requests that came through a proxy)."""
+    if observability.is_proxied(request.headers):
+        abort(404)
+    rate_limit = config.RATE_LIMIT if config.RATE_LIMIT_ENABLED else None
+    return Response(
+        metrics_registry.render_text(__version__, rate_limit),
+        mimetype="text/plain; version=0.0.4",
     )
 
 
@@ -207,7 +226,9 @@ def generate_code() -> Union[Response, Tuple[str, int]]:
         content = resolve_content(generate_type, request.args)
         options = codes.parse_options(request.args)
         logger.info(f"Generating {generate_type} (length={len(content)}, format={options.format})")
+        started = time.perf_counter()
         data, mimetype = render_type(generate_type, content, options)
+        metrics_registry.observe_render(generate_type, time.perf_counter() - started)
     except codes.CodeError as e:
         logger.warning(f"Invalid input for {generate_type}: {e}")
         return e.public_message, 400
@@ -240,18 +261,22 @@ def gs1_digital_link() -> Union[Response, Tuple[Response, int]]:
     )
 
 
-def sign_authorized() -> bool:
-    """Bearer API key from the Authorization header, checked against the configured hashes."""
+def sign_caller() -> Optional[str]:
+    """Label of the caller whose Bearer token is in the Authorization header, or None."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-    hashes = [h for h in config.SIGNING_API_KEY_HASHES.split(",") if h.strip()]
-    return scheme.lower() == "bearer" and bool(token) and signing.api_key_matches(token, hashes)
+    if scheme.lower() != "bearer" or not token:
+        return None
+    return signing.find_caller(token, callers)
 
 
 @app.route("/sign", methods=["POST"])
 @limiter.limit(lambda: config.SIGN_RATE_LIMIT)
 def sign() -> Union[Response, Tuple[Response, int]]:
     """Sign an https URL or GS1 fields (as a Digital Link); requires a Bearer API key."""
-    if not sign_authorized():
+    if config.SIGN_INTERNAL_ONLY and observability.is_proxied(request.headers):
+        abort(404)
+    caller = sign_caller()
+    if caller is None:
         logger.warning("Rejected /sign request: missing or invalid API key")
         response = jsonify({"error": "Missing or invalid API key"})
         response.headers["WWW-Authenticate"] = "Bearer"
@@ -273,7 +298,7 @@ def sign() -> Union[Response, Tuple[Response, int]]:
         signed = keyring.sign(url)
     except codes.CodeError as e:
         return jsonify({"error": e.public_message}), 400
-    logger.info("Signed a URL")
+    logger.info("Signed a URL (caller=%s, kid=%s)", caller, keyring.signing_kid)
     return jsonify({"url": signed, "kid": keyring.signing_kid})
 
 
@@ -334,17 +359,24 @@ def index() -> WerkzeugResponse:
     return redirect("/docs", code=302)
 
 
+@app.before_request
+def assign_request_id() -> None:
+    """Tag the request (and its log lines) with an ID, reusing the caller's or Cf-Ray."""
+    observability.request_id_var.set(observability.choose_request_id(request.headers))
+
+
+@app.teardown_request
+def clear_request_id(_error) -> None:
+    """Log lines after the request (gunicorn threads are reused) get no stale ID."""
+    observability.request_id_var.set("-")
+
+
 @app.after_request
 def after_request(response: Response) -> Response:
-    """
-    Add CORS headers and security headers to all responses.
-
-    Args:
-        response: Flask Response object
-
-    Returns:
-        Response object with headers added
-    """
+    """Add CORS, security and request-ID headers, and count the request."""
+    response.headers["X-Request-ID"] = observability.request_id_var.get()
+    endpoint = request.url_rule.rule if request.url_rule else "unmatched"
+    metrics_registry.count_request(endpoint, response.status_code)
     # Public, read-only GET API without cookies or auth, so any origin may embed the images
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
@@ -358,7 +390,7 @@ def not_found(_error) -> Tuple[str, int]:
     """Handle 404 errors."""
     # %r escapes CR/LF so a crafted path cannot forge extra log lines
     logger.warning("404 error: %r", request.path)
-    return "Endpoint not found. Use /generate, /health, /metrics or /docs", 404
+    return "Endpoint not found. Use /generate, /health or /docs", 404
 
 
 @app.errorhandler(429)

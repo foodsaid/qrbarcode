@@ -40,5 +40,10 @@ updates:
       timezone: "Asia/Shanghai"
     cooldown:
       default-days: 7
+    # The image stays on Python 3.14 (stable, well-tested wheels) until 3.15 has matured;
+    # digest and patch updates still arrive. Move up deliberately, not via Dependabot.
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     commit-message:
       prefix: "build(docker)"

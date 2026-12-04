@@ -1,6 +1,6 @@
 # Multi-stage build for optimized image size.
 # Base image is pinned by digest; Dependabot proposes digest updates.
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS builder
+FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS builder
 
 # Install dependencies in builder stage
 WORKDIR /app
@@ -8,7 +8,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --user --require-hashes -r requirements.txt
 
 # Final production image
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS runtime
+FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS runtime
 
 # Python runtime optimizations: unbuffered logs, no .pyc files.
 # MALLOC_ARENA_MAX caps glibc's per-thread malloc arenas, which otherwise keep freed image
@@ -39,7 +39,8 @@ WORKDIR /app
 COPY --from=builder --chown=appuser:appuser /root/.local /home/appuser/.local
 
 # Copy application code, gunicorn config and OpenAPI spec
-COPY --chown=appuser:appuser main.py codes.py gs1.py signing.py gunicorn.conf.py openapi.json ./
+COPY --chown=appuser:appuser main.py codes.py gs1.py signing.py observability.py gunicorn.conf.py \
+    openapi.json ./
 COPY --chown=appuser:appuser static ./static
 COPY --chown=appuser:appuser LICENSE THIRD_PARTY_NOTICES.md ./
 

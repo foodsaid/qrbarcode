@@ -278,6 +278,17 @@ class TestErrorHandlers:
         assert conf["logger_class"].__name__ == "SafeAccessLogger"
         assert conf["workers"] == 1 and conf["max_requests"] > 0
 
+    def test_gunicorn_json_access_log_is_valid_json(self):
+        """Test a hostile path still yields one valid JSON access line (after SafeAtoms)."""
+        import json
+
+        from gunicorn.glogging import SafeAtoms
+
+        conf = runpy.run_path(str(Path(__file__).parent.parent / "gunicorn.conf.py"))
+        path = '/a"b\\c\n{"x":1}\x00'
+        atoms = SafeAtoms({"U": conf["escape_json"](path)})
+        assert json.loads('{"path":"%(U)s"}' % atoms) == {"path": path}
+
     def test_404_path_cannot_forge_log_lines(self, client, caplog):
         """Test that CR/LF in a 404 path are escaped in the log (no injected lines)."""
         client.get("/nope%0a2026-12-04 - main - INFO - forged line")
@@ -379,7 +390,14 @@ class TestAPIDocs:
 
     def test_spec_matches_routes(self):
         """Test that every API route is documented and every documented path exists."""
-        internal = {"/static/<path:filename>", "/", "/docs", "/docs/", "/apispec.json"}
+        internal = {
+            "/static/<path:filename>",
+            "/",
+            "/docs",
+            "/docs/",
+            "/apispec.json",
+            "/metrics",
+        }
         routes = {
             (rule.rule, method.lower())
             for rule in app.url_map.iter_rules()
@@ -438,11 +456,80 @@ class TestRateLimit:
 class TestMetrics:
     """Tests for the /metrics endpoint."""
 
-    def test_metrics_reports_version_and_limit(self, client):
-        """Test that /metrics reports the package version and rate limit."""
-        data = client.get("/metrics").get_json()
-        assert data["version"] == __version__
-        assert data["config"]["rate_limit"] == config.RATE_LIMIT
+    def test_metrics_prometheus_format(self, client):
+        """Test the Prometheus text output: version, request counts and render timings."""
+        client.get("/generate?content=A")
+        client.get("/generate?content=A&type=ean13")
+        response = client.get("/metrics")
+        assert response.status_code == 200
+        assert response.mimetype == "text/plain"
+        text = response.get_data(as_text=True)
+        assert f'qr_build_info{{version="{__version__}"' in text
+        assert 'qr_http_requests_total{endpoint="/generate",status="200"}' in text
+        assert 'qr_http_requests_total{endpoint="/generate",status="400"}' in text
+        assert 'qr_render_seconds_count{type="qrcode"}' in text
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            {"Cf-Connecting-Ip": "203.0.113.9"},
+            {"X-Forwarded-For": "203.0.113.9"},
+            {"Forwarded": "for=203.0.113.9"},
+        ],
+    )
+    def test_metrics_hidden_from_proxied_requests(self, client, header):
+        """Test that requests through Cloudflare / a proxy cannot read /metrics."""
+        assert client.get("/metrics", headers=header).status_code == 404
+
+    def test_unmatched_paths_share_one_label(self, client):
+        """Test that 404 paths do not create a metric series each."""
+        client.get("/random-1")
+        client.get("/random-2")
+        text = client.get("/metrics").get_data(as_text=True)
+        assert 'endpoint="unmatched",status="404"' in text and "random" not in text
+
+
+class TestRequestId:
+    """X-Request-ID on responses and in logs."""
+
+    def test_generated_when_missing(self, client):
+        """Test a fresh 32-hex ID is returned when the caller sends none."""
+        rid = client.get("/health").headers["X-Request-ID"]
+        assert len(rid) == 32 and int(rid, 16) >= 0
+
+    def test_caller_id_and_cf_ray_are_reused(self, client):
+        """Test a well-formed caller ID is echoed, else Cloudflare's Cf-Ray is used."""
+        assert client.get("/health", headers={"X-Request-ID": "n8n-42"}).headers[
+            "X-Request-ID"
+        ] == ("n8n-42")
+        ray = {"Cf-Ray": "8f1e2d3c4b5a6978-SIN"}
+        assert client.get("/health", headers=ray).headers["X-Request-ID"] == ray["Cf-Ray"]
+
+    def test_malformed_caller_id_is_replaced(self, client):
+        """Test that an ID with spaces or newlines is not echoed or logged."""
+        rid = client.get("/health", headers={"X-Request-ID": "a b"}).headers["X-Request-ID"]
+        assert rid != "a b" and len(rid) == 32
+
+    def test_request_id_in_log_records(self, client, caplog):
+        """Test that log lines written during a request carry its ID."""
+        caplog.set_level("INFO", logger="main")
+        client.get("/generate?content=A", headers={"X-Request-ID": "trace-7"})
+        assert any(getattr(r, "request_id", None) == "trace-7" for r in caplog.records)
+
+    def test_json_formatter(self):
+        """Test the JSON log line is one object with the request ID and escaped newlines."""
+        import json
+        import logging
+
+        import observability
+
+        record = logging.LogRecord("main", logging.WARNING, __file__, 1, "a\nb %s", ("x",), None)
+        record.request_id = "r1"
+        line = observability.JsonFormatter().format(record)
+        assert "\n" not in line
+        entry = json.loads(line)
+        assert entry["msg"] == "a\nb x" and entry["request_id"] == "r1"
+        assert entry["level"] == "WARNING"
 
 
 class TestLogPrivacy:

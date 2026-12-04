@@ -1,0 +1,116 @@
+name: Publish Image
+
+# Builds the container image once in CI, scans it, and pushes it to GHCR with an SBOM and
+# SLSA provenance, then signs the pushed digest with cosign (keyless, GitHub OIDC).
+# Deploy that exact digest (scripts/deploy_local.sh pull <ref>), so the image that was scanned
+# is the image that runs.
+#   main  -> ghcr.io/<owner>/qrbarcode:main  and :sha-<commit>
+#   vX.Y.Z tag -> :vX.Y.Z, :X.Y and :sha-<commit>
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*.*.*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, scan, push and sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to GHCR
+      id-token: write   # keyless cosign signature
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+    - name: Compute image name and tags
+      id: meta
+      env:
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
+        OWNER: ${{ github.repository_owner }}
+      run: |
+        image="ghcr.io/${OWNER,,}/qrbarcode"
+        tags="${image}:sha-${GITHUB_SHA::12}"
+        if [ "${REF_TYPE}" = tag ]; then
+          version="${REF_NAME#v}"
+          tags="${tags},${image}:v${version},${image}:${version%.*}"
+        else
+          tags="${tags},${image}:${REF_NAME//\//-}"
+        fi
+        echo "image=${image}" >> "$GITHUB_OUTPUT"
+        echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+    - name: Log in to GHCR
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+
+    # Pushed unsigned; it is scanned by digest next and signed only if the scan passes, and
+    # deploys verify the signature, so an image that failed the scan is never deployed.
+    - name: Build and push image with SBOM and provenance
+      id: push
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+      with:
+        context: .
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ github.sha }}
+          org.opencontainers.image.licenses=MIT
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        # Re-run the runtime stage's apt-get upgrade instead of reusing a cached layer
+        no-cache-filters: runtime
+        sbom: true
+        provenance: mode=max
+
+    - name: Scan the pushed digest with Trivy
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+      env:
+        TRIVY_USERNAME: ${{ github.actor }}
+        TRIVY_PASSWORD: ${{ github.token }}
+      with:
+        scan-type: 'image'
+        image-ref: '${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}'
+        format: 'table'
+        severity: 'HIGH,CRITICAL'
+        ignore-unfixed: true
+        exit-code: '1'
+
+    - name: Install cosign
+      uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+
+    - name: Sign the pushed digest
+      env:
+        DIGEST: ${{ steps.push.outputs.digest }}
+        IMAGE: ${{ steps.meta.outputs.image }}
+      run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+    - name: Summary
+      env:
+        DIGEST: ${{ steps.push.outputs.digest }}
+        IMAGE: ${{ steps.meta.outputs.image }}
+      run: |
+        {
+          echo "### Image"
+          echo '```'
+          echo "${IMAGE}@${DIGEST}"
+          echo '```'
+          echo "Deploy: \`./scripts/deploy_local.sh pull ${IMAGE}@${DIGEST}\`"
+        } >> "$GITHUB_STEP_SUMMARY"

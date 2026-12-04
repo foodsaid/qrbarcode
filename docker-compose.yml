@@ -3,11 +3,18 @@ services:
     image: ${IMAGE_REPO:-qr-service}:${IMAGE_TAG:-stable}
     pull_policy: never
     container_name: qr-service
+    # Loopback only by default: Docker's published ports bypass host firewalls (ufw, Windows
+    # Firewall), and with PROXY_COUNT=1 a directly reachable port lets anyone forge
+    # X-Forwarded-For. cloudflared on the host uses 127.0.0.1:8505. To publish no port at
+    # all (cloudflared in the qrnetwork network), add docker-compose.internal.yml.
     ports:
-      - "${QR_HOST_PORT:-8505}:8080"
+      - "${QR_HOST_PORT:-127.0.0.1:8505}:8080"
     environment:
       - PORT=8080
       - DEBUG=false
+      - LOG_FORMAT=${LOG_FORMAT:-json}
+      - SIGNING_ALLOWED_HOSTS=${SIGNING_ALLOWED_HOSTS:-}
+      - SIGN_INTERNAL_ONLY=${SIGN_INTERNAL_ONLY:-false}
       - RATE_LIMIT_ENABLED=${RATE_LIMIT_ENABLED:-true}
       - PROXY_COUNT=${PROXY_COUNT:-0}
     restart: unless-stopped

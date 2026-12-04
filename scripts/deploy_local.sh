@@ -13,6 +13,7 @@ usage() {
     cat <<'EOF'
 Usage:
   ./scripts/deploy_local.sh deploy
+  ./scripts/deploy_local.sh pull ghcr.io/foodsaid/qrbarcode@sha256:<digest>
   ./scripts/deploy_local.sh redeploy
   ./scripts/deploy_local.sh rollback <tag>
   ./scripts/deploy_local.sh status
@@ -23,6 +24,12 @@ Environment variables:
   IMAGE_REPO     Docker image repository name (default: qr-service)
   STABLE_TAG     Stable tag used by compose (default: stable)
   NETWORK_NAME   External compose network name (default: qrnetwork)
+  QR_PUBLISH_PORT  false = publish no host port (adds docker-compose.internal.yml)
+  COSIGN_IDENTITY  Workflow allowed to have signed pulled images
+                   (default: the Publish Image workflow of foodsaid/qrbarcode)
+
+deploy builds the image locally; pull deploys the exact image CI built, scanned and signed
+(see .github/workflows/image.yml). pull needs a digest reference and cosign to verify it.
 EOF
 }
 
@@ -47,6 +54,11 @@ compose_up_with_tag() {
     if [ -f "${SIGNING_KEY_PATH}" ]; then
         files+=(-f docker-compose.signing.yml)
         echo "Signing key found: enabling /sign"
+    fi
+    # No host port: reachable only from the qrnetwork Docker network
+    if [ "${QR_PUBLISH_PORT:-true}" = "false" ]; then
+        files+=(-f docker-compose.internal.yml)
+        echo "QR_PUBLISH_PORT=false: publishing no host port"
     fi
     IMAGE_REPO="${IMAGE_REPO}" IMAGE_TAG="${tag}" docker compose "${files[@]}" up -d --no-build --force-recreate
 }
@@ -74,6 +86,35 @@ deploy() {
         | sort -r \
         | tail -n +6 \
         | xargs -r -I{} docker rmi "${IMAGE_REPO}:{}" 2>/dev/null || true
+    status
+}
+
+COSIGN_IDENTITY="${COSIGN_IDENTITY:-^https://github.com/foodsaid/qrbarcode/\.github/workflows/image\.yml@refs/(heads/main|tags/v[0-9.]+)$}"
+
+pull() {
+    local ref="$1"
+    local release_tag
+    if [[ ! "${ref}" =~ @sha256:[0-9a-f]{64}$ ]]; then
+        echo "Error: pull needs an immutable digest reference (...@sha256:<64 hex>), got: ${ref}"
+        exit 1
+    fi
+    if ! command -v cosign >/dev/null 2>&1; then
+        echo "Error: cosign is required to verify the image signature (https://docs.sigstore.dev)"
+        exit 1
+    fi
+    echo "Verifying signature of ${ref}"
+    cosign verify "${ref}" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        --certificate-identity-regexp "${COSIGN_IDENTITY}" >/dev/null
+
+    docker pull "${ref}"
+    release_tag="$(date +%Y%m%d-%H%M%S)"
+    docker tag "${ref}" "${IMAGE_REPO}:${release_tag}"
+    docker tag "${ref}" "${IMAGE_REPO}:${STABLE_TAG}"
+
+    ensure_network
+    echo "Deploying ${ref} as ${IMAGE_REPO}:${STABLE_TAG} (release tag ${release_tag})"
+    compose_up_with_tag "${STABLE_TAG}"
     status
 }
 
@@ -128,6 +169,14 @@ main() {
             ;;
         redeploy)
             redeploy
+            ;;
+        pull)
+            if [ "${2:-}" = "" ]; then
+                echo "Error: pull requires an image reference"
+                usage
+                exit 1
+            fi
+            pull "$2"
             ;;
         rollback)
             if [ "${2:-}" = "" ]; then

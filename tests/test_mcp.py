@@ -7,6 +7,8 @@ import base64
 import io
 import json
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -155,3 +157,40 @@ def test_stdio_session_end_to_end():
     names, result = asyncio.run(asyncio.wait_for(session(), timeout=60))
     assert "generate_code" in names
     assert decode_image_content(result).text == "stdio"
+
+    def test_jwks_url_is_cached(self, monkeypatch):
+        """Test an https JWKS is fetched once per cache period, not on every call."""
+        ring = signing.KeyRing(Ed25519PrivateKey.generate())
+        body = json.dumps(ring.jwks()).encode()
+        fetches = []
+
+        def fake_open(url, timeout):
+            fetches.append(url)
+            return io.BytesIO(body)
+
+        monkeypatch.setattr(qr_mcp._opener, "open", fake_open)
+        monkeypatch.setattr(qr_mcp, "_jwks_cache", {})
+        monkeypatch.setenv("QR_SIGNING_JWKS", "https://qr.example.com/keys.json")
+        signed = ring.sign("https://id.gs1.org/01/09506000134352")
+        for _ in range(3):
+            assert call("verify_signed_code", {"url": signed}).structured_content["valid"]
+        assert fetches == ["https://qr.example.com/keys.json"]
+
+    def test_jwks_redirects_are_refused(self):
+        """Test that a redirect (e.g. to http) raises instead of being followed."""
+        request = urllib.request.Request("https://qr.example.com/keys.json")
+        with pytest.raises(urllib.error.HTTPError, match="redirects are refused"):
+            qr_mcp._NoRedirect().redirect_request(
+                request, None, 302, "Found", {}, "http://qr.example.com/keys.json"
+            )
+
+    def test_allowed_hosts_apply_to_mcp(self, tmp_path, monkeypatch):
+        """Test SIGNING_ALLOWED_HOSTS also limits what the MCP tool accepts."""
+        ring = signing.KeyRing(Ed25519PrivateKey.generate())
+        jwks = tmp_path / "keys.json"
+        jwks.write_text(json.dumps(ring.jwks()))
+        monkeypatch.setenv("QR_SIGNING_JWKS", str(jwks))
+        monkeypatch.setenv("SIGNING_ALLOWED_HOSTS", "id.gs1.org")
+        signed = ring.sign("https://phish.example/01/09506000134352")
+        result = call("verify_signed_code", {"url": signed}).structured_content
+        assert result["reason"] == "host not allowed"
