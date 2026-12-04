@@ -102,7 +102,7 @@ config = Config()
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # only POST /sign has a (small) JSON body
 app.config["RATELIMIT_ENABLED"] = config.RATE_LIMIT_ENABLED
-# Retry-After (and X-RateLimit-*) headers, so clients such as n8n can back off correctly
+# Retry-After (and X-RateLimit-*) headers, so clients can back off correctly
 app.config["RATELIMIT_HEADERS_ENABLED"] = True
 if config.PROXY_COUNT > 0:
     app.wsgi_app = ProxyFix(  # type: ignore[method-assign]

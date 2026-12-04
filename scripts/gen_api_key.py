@@ -1,6 +1,6 @@
 """Create a bearer token for one system that calls POST /sign.
 
-    python scripts/gen_api_key.py secrets/n8n.apikey n8n
+    python scripts/gen_api_key.py secrets/<name>.apikey <name>
 
 Writes a new random token to the file (mode 0600, never overwritten) and prints the
 ``label:scrypt$salt$hash`` entry to add, comma-separated, to SIGNING_CALLERS. Each caller

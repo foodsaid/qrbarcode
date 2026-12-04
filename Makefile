@@ -1,4 +1,4 @@
-.PHONY: docker-pull help install install-dev lock audit test coverage lint format type-check security clean docker-build docker-run docker-stop docs run docker-network docker-deploy docker-redeploy docker-rollback docker-status docker-images docker-prune-dangling
+.PHONY: help install install-dev lock audit test coverage lint format type-check security clean docker-build docker-run docker-stop docs run docker-network docker-deploy docker-redeploy docker-rollback docker-status docker-images docker-prune-dangling
 
 # Default target
 .DEFAULT_GOAL := help
@@ -112,10 +112,6 @@ docker-network: ## Ensure external docker network exists (qrnetwork)
 
 docker-deploy: docker-network ## Build versioned image, tag stable, and deploy with compose
 	./scripts/deploy_local.sh deploy
-
-docker-pull: docker-network ## Deploy a CI-built, signed image by digest (usage: make docker-pull REF=ghcr.io/foodsaid/qrbarcode@sha256:...)
-	@if [ -z "$(REF)" ]; then echo "Error: REF is required, e.g. REF=ghcr.io/foodsaid/qrbarcode@sha256:<digest>"; exit 1; fi
-	./scripts/deploy_local.sh pull $(REF)
 
 docker-redeploy: docker-network ## Recreate container from current stable image
 	./scripts/deploy_local.sh redeploy

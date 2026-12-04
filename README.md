@@ -69,9 +69,9 @@ curl http://localhost:8505/health
 The compose file runs the `qr-service:stable` image on the external Docker network `qrnetwork`,
 published on `127.0.0.1:8505` (localhost only; override with `QR_HOST_PORT`). See
 [docs/deployment-security.md](docs/deployment-security.md) for publishing no port at all,
-keeping `/sign` internal, Cloudflare rate limiting and deploying the signed CI image by digest.
+keeping `/sign` internal and Cloudflare rate limiting.
 
-compose 文件使用 `qr-service:stable` 镜像，接入外部 Docker 网络 `qrnetwork`，默认只在本机 `127.0.0.1:8505` 发布端口（可通过 `QR_HOST_PORT` 修改）。不发布端口、`/sign` 仅内网、Cloudflare 限流、按 digest 部署 CI 签名镜像，见 [docs/deployment-security.md](docs/deployment-security.md)。
+compose 文件使用 `qr-service:stable` 镜像，接入外部 Docker 网络 `qrnetwork`，默认只在本机 `127.0.0.1:8505` 发布端口（可通过 `QR_HOST_PORT` 修改）。不发布端口、`/sign` 仅内网、Cloudflare 限流，见 [docs/deployment-security.md](docs/deployment-security.md)。
 
 ```bash
 docker network create qrnetwork   # first time only / 仅首次
@@ -257,8 +257,8 @@ It does **not** stop someone from photocopying a genuine code (that needs per-it
 2. Put `SIGNING_CALLERS=...` and `SIGNING_ALLOWED_HOSTS=` (the hosts your codes point to,
    e.g. `id.gs1.org`) in `.env` and redeploy. `scripts/deploy_local.sh` adds
    `docker-compose.signing.yml` automatically when `secrets/signing_key.pem` exists; the key is mounted
-   read-only as a Docker secret. Give every further calling system its own labelled key:
-   `python scripts/gen_api_key.py secrets/n8n.apikey n8n`, then append the printed `n8n:scrypt$...` entry
+   read-only as a Docker secret. A further caller gets its own labelled token:
+   `python scripts/gen_api_key.py secrets/<name>.apikey <name>`, then append the printed entry
    (comma-separated). Keep `/sign` off the public hostname: see
    [docs/deployment-security.md](docs/deployment-security.md).
 
