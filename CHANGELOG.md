@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Signing allowlist: `SIGNING_ALLOWED_HOSTS` limits which hosts `/sign` signs and which `/verify` (and the MCP tool) accept as valid (`host not allowed` otherwise), so a leaked API key cannot vouch for a phishing domain; a warning is logged while it is unset
+- Per-caller API keys: `SIGNING_API_KEY_HASHES` takes `label:sha256` entries and `/sign` logs the caller's label; `scripts/gen_api_key.py` creates a key for one more caller (bare hashes still work)
+- `SIGN_INTERNAL_ONLY=true` makes `/sign` answer 404 to requests that came through a proxy, so signing can be kept to the Docker network / localhost
+- `docker-compose.yml` publishes the port on `127.0.0.1:8505` by default (was all interfaces); `docker-compose.internal.yml` (`QR_PUBLISH_PORT=false`) publishes none
+- `/metrics` is internal only (404 through Cloudflare / a proxy) and no longer lists configuration as JSON
+- MCP `verify_signed_code`: JWKS URLs are cached for 5 minutes and redirects are refused (no https → http downgrade)
+- CI publishes the image to GHCR (`.github/workflows/image.yml`) with an SBOM and SLSA provenance, scans the pushed digest with Trivy and signs it with cosign; `scripts/deploy_local.sh pull <ref@sha256:...>` (`make docker-pull`) deploys only a signed digest, so the scanned image is the one that runs
 - Memory exhaustion under concurrent requests (16 parallel `ean13&scale=40` requests took the workers from 108 MB to 592 MB, past the 256 MB container limit): output images are now checked before rendering and limited to 4096 px per side and 8 megapixels (400 with a clear message); `scale` is limited to 1–20 (was 1–40)
 - gunicorn runs 1 worker (was 2; rendering is CPU-bound and the container has half a CPU), recycles it every ~500 requests, and the image sets `MALLOC_ARENA_MAX=2`. The same load now peaks at about 130 MB
 - Content rules (non-empty, length limits, ASCII-only Code 128) moved from `main.py` into `codes.render`, so the MCP `generate_code` tool enforces them too; it previously accepted 500-character Code 128 and empty QR content, and non-ASCII Code 128 raised a library error
@@ -18,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI, `make` and pre-commit now run flake8, black, isort, mypy and bandit on every module and `scripts/`, not only `main.py`
 
 ### Changed
+- `/metrics` returns Prometheus text format: `qr_http_requests_total{endpoint,status}`, `qr_render_seconds{type}`, `qr_build_info`, and is no longer in the public OpenAPI spec
+- Request IDs: every response has `X-Request-ID` (the caller's if well-formed, else Cloudflare's `Cf-Ray`, else a new one) and every app and access log line carries it
+- `LOG_FORMAT=json` writes app and gunicorn access logs as one JSON object per line (compose default); `text` stays the default outside compose
+- Docker image runs on Python 3.14 (`python:3.14-slim`, pinned by digest) instead of 3.15, until 3.15 has matured; Dependabot no longer proposes Python minor/major bumps for the image. CI still tests 3.12–3.15
+- `docs/deployment-security.md`: Cloudflare Tunnel ingress that exposes only the public paths, Cloudflare rate limiting rule, internal signing, deploying by digest, offline `docker save` / `load`
 - `429` responses carry `Retry-After` (and `X-RateLimit-*` headers on every rate-limited endpoint) so clients such as n8n back off correctly
 - Error messages and `/metrics` list the types in a fixed order
 - `/generate` reports `QR code generation error` (not `Barcode ...`) when a `gs1qr` render fails
@@ -25,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README and `run_local.sh`: `docker run` uses the same hardening flags as compose and publishes on `127.0.0.1`; the README states the image's Python version (3.15)
 
 ### Fixed
+- Code 128 at 1 px per module (`type=barcode&scale=1`, or a `size` that resolves to it) returned 500 because python-barcode drew a zero-width rectangle; it now renders and scans (other scales are byte-identical)
 - Docker builds (CI and `scripts/deploy_local.sh`) no longer reuse a cached `apt-get upgrade` layer: the runtime stage is rebuilt uncached (`--no-cache-filter runtime`), so Debian security fixes released after the last build are applied (e.g. CVE-2026-124851 in `libzstd1`, which the Trivy scan caught while the cached image still had the old package)
 
 ## [0.2.2] - 2026-11-18

@@ -1,3 +1,4 @@
+import json
 import os
 import re
 
@@ -11,13 +12,26 @@ def escape_controls(value: str) -> str:
     return _CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", value)
 
 
+def escape_json(value: str) -> str:
+    """
+    Escape for use inside a JSON string (backslashes, control characters).
+
+    Quotes are left as they are: gunicorn's SafeAtoms escapes them as \\" afterwards.
+    """
+    return json.dumps(value, ensure_ascii=False)[1:-1].replace('\\"', '"')
+
+
+LOG_JSON = os.environ.get("LOG_FORMAT", "text").lower() == "json"
+
+
 class SafeAccessLogger(Logger):
-    """Access log with control characters escaped in every field (e.g. %0a in the path)."""
+    """Access log with every field escaped (e.g. %0a or a quote in the path)."""
 
     def atoms(self, resp, req, environ, request_time):
         """Escape the string fields gunicorn puts into access_log_format."""
         atoms = super().atoms(resp, req, environ, request_time)
-        return {k: escape_controls(v) if isinstance(v, str) else v for k, v in atoms.items()}
+        escape = escape_json if LOG_JSON else escape_controls
+        return {k: escape(v) if isinstance(v, str) else v for k, v in atoms.items()}
 
 
 bind = f"0.0.0.0:{os.environ.get('PORT', '8080')}"
@@ -36,7 +50,15 @@ graceful_timeout = 30
 keepalive = 5
 accesslog = "-"
 # %(U)s is the path without the query string, so encoded content stays out of access logs
-access_log_format = '%(h)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s %(L)ss'
+# The request ID matches the app's own log lines (X-Request-ID response header)
+if LOG_JSON:
+    access_log_format = (
+        '{"ts":"%(t)s","type":"access","remote":"%(h)s","method":"%(m)s","path":"%(U)s",'
+        '"status":%(s)s,"bytes":"%(b)s","seconds":%(L)s,'
+        '"request_id":"%({x-request-id}o)s"}'
+    )
+else:
+    access_log_format = '%(h)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s %(L)ss [%({x-request-id}o)s]'
 logger_class = SafeAccessLogger
 errorlog = "-"
 loglevel = "info"

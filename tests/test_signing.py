@@ -139,6 +139,26 @@ class TestKeyRing:
         assert not api_key_matches("k2", [digest])
         assert not api_key_matches("k1", [])
 
+    def test_api_key_labels(self):
+        """Test labelled entries name the caller; bare hashes get a numbered label."""
+        k1, k2 = (hashlib.sha256(k).hexdigest() for k in (b"k1", b"k2"))
+        entries = [f"sap:{k1}", k2]
+        assert signing.api_key_label("k1", entries) == "sap"
+        assert signing.api_key_label("k2", entries) == "key2"
+        assert signing.api_key_label("k3", entries) is None
+
+    def test_allowed_hosts(self, ring):
+        """Test that an allowlist limits signing and verification to its hosts."""
+        limited = KeyRing(ring.signing_key, allowed_hosts={"id.gs1.org"})
+        assert limited.verify(limited.sign(DL)).valid
+        with pytest.raises(CodeError, match="not allowed"):
+            limited.sign("https://id.gs1.org.evil.example/01/09506000134352")
+        # A code signed before the allowlist existed, for another host, is no longer valid
+        other = ring.sign("https://phish.example/01/09506000134352")
+        result = limited.verify(other)
+        assert not result.valid and result.reason == "host not allowed"
+        assert KeyRing.from_files("", "", " ID.gs1.org , ").allowed_hosts == {"id.gs1.org"}
+
 
 class TestKeyFiles:
     """Loading keys from PEM files."""
@@ -203,8 +223,9 @@ class TestGenSigningKey:
         assert os.stat(api_key_file).st_mode & 0o777 == 0o600
         api_key = api_key_file.read_text().strip()
         assert api_key not in result.stdout  # never printed
-        printed_hash = result.stdout.split("SIGNING_API_KEY_HASHES=")[1].strip()
-        assert printed_hash == hashlib.sha256(api_key.encode()).hexdigest()
+        printed = result.stdout.split("SIGNING_API_KEY_HASHES=")[1].strip()
+        assert printed == "default:" + hashlib.sha256(api_key.encode()).hexdigest()
+        assert signing.api_key_label(api_key, [printed]) == "default"
         assert KeyRing.from_files(str(key)).can_sign
 
     def test_refuses_to_overwrite(self, tmp_path):
@@ -216,8 +237,53 @@ class TestGenSigningKey:
         assert key.read_bytes() == before
 
 
+class TestGenApiKey:
+    """scripts/gen_api_key.py."""
+
+    SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "gen_api_key.py"
+
+    def run(self, *args):
+        """Run the script and return the completed process."""
+        return subprocess.run(  # nosec B603 - fixed interpreter and script
+            [sys.executable, str(self.SCRIPT), *map(str, args)], capture_output=True, text=True
+        )
+
+    def test_labelled_key(self, tmp_path):
+        """Test the printed entry matches the written key and carries the label."""
+        path = tmp_path / "n8n.apikey"
+        result = self.run(path, "n8n")
+        assert result.returncode == 0, result.stderr
+        api_key = path.read_text().strip()
+        assert api_key not in result.stdout and os.stat(path).st_mode & 0o777 == 0o600
+        entry = result.stdout.split("SIGNING_API_KEY_HASHES: ")[1].strip()
+        assert signing.api_key_label(api_key, [entry]) == "n8n"
+        assert self.run(path, "n8n").returncode == 1  # never overwritten
+        assert self.run(tmp_path / "x", "bad label").returncode == 2
+
+
 class TestApi:
     """HTTP endpoints."""
+
+    def test_sign_internal_only(self, client, monkeypatch):
+        """Test SIGN_INTERNAL_ONLY hides /sign from requests that came through a proxy."""
+        monkeypatch.setattr(main.config, "SIGN_INTERNAL_ONLY", True)
+        proxied = dict(AUTH, **{"Cf-Connecting-Ip": "203.0.113.9"})
+        assert client.post("/sign", json={"url": DL}, headers=proxied).status_code == 404
+        assert client.post("/sign", json={"url": DL}, headers=AUTH).status_code == 200
+
+    def test_sign_logs_caller_and_enforces_allowed_hosts(self, client, monkeypatch, caplog):
+        """Test the caller label is logged and other hosts are refused."""
+        digest = hashlib.sha256(API_KEY.encode()).hexdigest()
+        monkeypatch.setattr(main.config, "SIGNING_API_KEY_HASHES", f"sap:{digest}")
+        monkeypatch.setattr(
+            main, "keyring", KeyRing(main.keyring.signing_key, allowed_hosts={"id.gs1.org"})
+        )
+        caplog.set_level("INFO", logger="main")
+        assert client.post("/sign", json={"url": DL}, headers=AUTH).status_code == 200
+        assert any("caller=sap" in r.getMessage() for r in caplog.records)
+        response = client.post("/sign", json={"url": "https://phish.example/x"}, headers=AUTH)
+        assert response.status_code == 400
+        assert "not allowed" in response.get_json()["error"]
 
     def test_sign_requires_api_key(self, client):
         """Test 401 without, or with a wrong, Bearer key."""

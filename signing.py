@@ -18,7 +18,8 @@ import hmac
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, FrozenSet, Iterable, List, Optional
+from urllib.parse import urlsplit
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -54,6 +55,19 @@ def key_id(key: Ed25519PublicKey) -> str:
     return b64url(hashlib.sha256(raw_public_key(key)).digest()[:8])
 
 
+def parse_hosts(text: str) -> FrozenSet[str]:
+    """Comma-separated host names (SIGNING_ALLOWED_HOSTS), lower-cased."""
+    return frozenset(h.strip().lower() for h in text.split(",") if h.strip())
+
+
+def url_host(url: str) -> str:
+    """Lower-cased host of a URL ("" when it has none or cannot be parsed)."""
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def message(base: str, kid: str) -> bytes:
     """Bytes that are signed: version tag, key id, then the exact unsigned URL."""
     return DOMAIN_TAG + kid.encode() + b"\n" + base.encode()
@@ -76,16 +90,26 @@ class KeyRing:
         self,
         signing_key: Optional[Ed25519PrivateKey] = None,
         public_keys: Iterable[Ed25519PublicKey] = (),
+        allowed_hosts: Iterable[str] = (),
     ):
-        """Index public keys by kid; the signing key's public key is always included."""
+        """
+        Index public keys by kid; the signing key's public key is always included.
+
+        `allowed_hosts` (exact, case-insensitive host names) limits which URLs are signed and
+        accepted as valid, so a leaked API key cannot vouch for a look-alike phishing domain.
+        Empty means any https host.
+        """
         self.signing_key = signing_key
+        self.allowed_hosts = frozenset(h.lower() for h in allowed_hosts)
         keys: List[Ed25519PublicKey] = list(public_keys)
         if signing_key is not None:
             keys.insert(0, signing_key.public_key())
         self.public_keys: Dict[str, Ed25519PublicKey] = {key_id(k): k for k in keys}
 
     @classmethod
-    def from_files(cls, private_key_file: str = "", public_key_files: str = "") -> "KeyRing":
+    def from_files(
+        cls, private_key_file: str = "", public_key_files: str = "", allowed_hosts: str = ""
+    ) -> "KeyRing":
         """Load a PEM private key and comma-separated PEM public keys (retired keys)."""
         signing_key = None
         if private_key_file:
@@ -101,10 +125,10 @@ class KeyRing:
             if not isinstance(public, Ed25519PublicKey):
                 raise ValueError(f"{path} is not an Ed25519 public key")
             public_keys.append(public)
-        return cls(signing_key, public_keys)
+        return cls(signing_key, public_keys, parse_hosts(allowed_hosts))
 
     @classmethod
-    def from_jwks(cls, jwks: dict) -> "KeyRing":
+    def from_jwks(cls, jwks: dict, allowed_hosts: str = "") -> "KeyRing":
         """Verify-only ring from a JWKS document (e.g. /.well-known/qr-signing-keys.json)."""
         keys = []
         for jwk in jwks.get("keys", []):
@@ -113,7 +137,11 @@ class KeyRing:
                 if "kid" in jwk and jwk["kid"] != key_id(key):
                     raise ValueError(f"JWKS kid {jwk['kid']} does not match its key")
                 keys.append(key)
-        return cls(public_keys=keys)
+        return cls(public_keys=keys, allowed_hosts=parse_hosts(allowed_hosts))
+
+    def host_allowed(self, url: str) -> bool:
+        """Whether `url`'s host may be signed / accepted (always true without an allowlist)."""
+        return not self.allowed_hosts or url_host(url) in self.allowed_hosts
 
     @property
     def can_sign(self) -> bool:
@@ -133,6 +161,8 @@ class KeyRing:
             raise CodeError("Only https URLs without spaces or fragments can be signed")
         if re.search(r"[?&](kid|sig)=", url):
             raise CodeError("URL already contains kid or sig parameters")
+        if not self.host_allowed(url):
+            raise CodeError("This URL's host is not allowed for signing on this server")
         kid = key_id(self.signing_key.public_key())
         signature = self.signing_key.sign(message(url, kid))
         signed = f"{url}{'&' if '?' in url else '?'}kid={kid}&sig={b64url(signature)}"
@@ -161,6 +191,8 @@ class KeyRing:
             public.verify(unb64url(match["sig"]), message(base, kid))
         except (InvalidSignature, ValueError):
             return Verification(False, "signature does not match", kid=kid, url=base)
+        if not self.host_allowed(base):
+            return Verification(False, "host not allowed", kid=kid, url=base)
         return Verification(True, "ok", kid=kid, url=base)
 
     def jwks(self) -> dict:
@@ -174,10 +206,23 @@ class KeyRing:
         }
 
 
-def api_key_matches(presented: str, allowed_sha256_hex: Iterable[str]) -> bool:
-    """Compare SHA-256(presented API key) with the configured hashes in constant time."""
+def api_key_label(presented: str, entries: Iterable[str]) -> Optional[str]:
+    """
+    Label of the API key whose SHA-256 matches `presented`, or None.
+
+    Entries are ``label:sha256hex`` (one key per calling system, so logs show who signed and
+    one caller's key can be revoked alone) or a bare ``sha256hex`` (labelled ``key<N>``).
+    Every entry is compared in constant time.
+    """
     digest = hashlib.sha256(presented.encode()).hexdigest()
-    matched = False
-    for allowed in allowed_sha256_hex:
-        matched |= hmac.compare_digest(digest, allowed.strip().lower())
-    return matched
+    found: Optional[str] = None
+    for number, entry in enumerate(e.strip() for e in entries):
+        label, _, hashed = entry.rpartition(":")
+        if hmac.compare_digest(digest, hashed.strip().lower()) and found is None:
+            found = label.strip() or f"key{number + 1}"
+    return found
+
+
+def api_key_matches(presented: str, allowed_sha256_hex: Iterable[str]) -> bool:
+    """Whether SHA-256(presented API key) matches one of the configured entries."""
+    return api_key_label(presented, allowed_sha256_hex) is not None

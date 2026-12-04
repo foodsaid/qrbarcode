@@ -12,7 +12,7 @@
     },
     {
       "name": "health",
-      "description": "健康检查与运行状态 · Health & metrics"
+      "description": "健康检查 · Health"
     },
     {
       "name": "sign",
@@ -251,27 +251,6 @@
                 "schema": {
                   "type": "string",
                   "example": "OK"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/metrics": {
-      "get": {
-        "tags": [
-          "health"
-        ],
-        "summary": "运行状态与限流配置 · Service metrics",
-        "operationId": "metrics",
-        "responses": {
-          "200": {
-            "description": "服务指标 · Service metrics",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Metrics"
                 }
               }
             }
@@ -643,43 +622,6 @@
   },
   "components": {
     "schemas": {
-      "Metrics": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "example": "healthy"
-          },
-          "version": {
-            "type": "string",
-            "example": "0.2.2"
-          },
-          "config": {
-            "type": "object",
-            "properties": {
-              "max_content_length": {
-                "type": "integer",
-                "example": 1000
-              },
-              "rate_limit": {
-                "type": "string",
-                "description": "Global rate limit, or \"disabled\"",
-                "example": "100 per minute"
-              },
-              "allowed_types": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "qrcode",
-                    "barcode"
-                  ]
-                }
-              }
-            }
-          }
-        }
-      },
       "DigitalLink": {
         "type": "object",
         "properties": {

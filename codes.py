@@ -252,7 +252,9 @@ def _render_code128(content: str, opts: RenderOptions) -> bytes:
         quiet_px = BARCODE_QUIET_ZONE * BARCODE_DPI / 25.4
         px_per_module = _fit_scale(int(opts.size - 2 * quiet_px), modules)
     if px_per_module is not None:
-        module_width = px_per_module * 25.4 / BARCODE_DPI
+        # The tiny excess keeps python-barcode's (x + width) - 1 from rounding below x at
+        # 1 px per module (Pillow then refuses the rectangle); whole pixels are unchanged
+        module_width = (px_per_module + 1e-6) * 25.4 / BARCODE_DPI
     quiet_zone = BARCODE_QUIET_ZONE if opts.border is None else opts.border * module_width
     # Only the width grows with content and scale; the height is fixed (about 320 px)
     _check_pixels((modules * module_width + 2 * quiet_zone) * BARCODE_DPI / 25.4, 1)

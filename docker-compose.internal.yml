@@ -1,0 +1,8 @@
+# Publish no host port: only containers on the qrnetwork network reach the service, e.g. a
+# cloudflared container whose ingress points at http://qr-service:8080 (see
+# docs/deployment-security.md). Used on top of docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.internal.yml up -d
+# scripts/deploy_local.sh adds it when QR_PUBLISH_PORT=false.
+services:
+  qr-service:
+    ports: !reset []

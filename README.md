@@ -17,7 +17,7 @@ A lightweight, Dockerized microservice for generating QR codes (optimized for pr
 - **Health Monitoring**: Built-in health check endpoint for container orchestration. / **健康监控**: 内置健康检查端点，支持容器编排。
 - **API Documentation**: Interactive Swagger UI at `/docs`, OpenAPI 3.0 spec at `/apispec.json` (source: `openapi.json`). / **API文档**: 交互式Swagger UI文档位于 `/docs`，OpenAPI 3.0 规格位于 `/apispec.json`（源文件 `openapi.json`）。
 - **Rate Limiting**: Built-in rate limiting to prevent abuse (100 requests/minute globally, 50/minute per endpoint). / **速率限制**: 内置速率限制防止滥用（全局100请求/分钟，单端点50/分钟）。
-- **Metrics Endpoint**: Performance and config metrics at `/metrics`. / **指标端点**: 性能和配置指标位于 `/metrics`。
+- **Metrics Endpoint**: Prometheus metrics at `/metrics`, internal only. / **指标端点**: `/metrics` 提供 Prometheus 指标，仅限内网访问。
 - **Developer Tools**: Makefile for common tasks, pre-commit hooks, and comprehensive testing. / **开发工具**: Makefile简化常用命令，pre-commit钩子，完整测试套件。
 
 ## Requirements / 环境要求
@@ -27,7 +27,7 @@ A lightweight, Dockerized microservice for generating QR codes (optimized for pr
 - Docker Compose (optional / 可选)
 
 ### For Local Development / 本地开发
-- Python 3.12+ (the Docker image runs 3.15; CI tests 3.12–3.15 / Docker 镜像使用 3.15，CI 覆盖 3.12–3.15)
+- Python 3.12+ (the Docker image runs 3.14; CI tests 3.12–3.15 / Docker 镜像使用 3.14，CI 覆盖 3.12–3.15)
 - pip 23.0+
 
 ## Quick Start / 快速开始
@@ -67,9 +67,11 @@ curl http://localhost:8505/health
 ### Method 2: Docker Compose
 
 The compose file runs the `qr-service:stable` image on the external Docker network `qrnetwork`,
-published on host port `8505` (override with `QR_HOST_PORT`, e.g. `127.0.0.1:8505` to listen on localhost only).
+published on `127.0.0.1:8505` (localhost only; override with `QR_HOST_PORT`). See
+[docs/deployment-security.md](docs/deployment-security.md) for publishing no port at all,
+keeping `/sign` internal, Cloudflare rate limiting and deploying the signed CI image by digest.
 
-compose 文件使用 `qr-service:stable` 镜像，接入外部 Docker 网络 `qrnetwork`，默认映射到宿主机 `8505` 端口（可通过 `QR_HOST_PORT` 修改，例如设为 `127.0.0.1:8505` 只监听本机）。
+compose 文件使用 `qr-service:stable` 镜像，接入外部 Docker 网络 `qrnetwork`，默认只在本机 `127.0.0.1:8505` 发布端口（可通过 `QR_HOST_PORT` 修改）。不发布端口、`/sign` 仅内网、Cloudflare 限流、按 digest 部署 CI 签名镜像，见 [docs/deployment-security.md](docs/deployment-security.md)。
 
 ```bash
 docker network create qrnetwork   # first time only / 仅首次
@@ -133,24 +135,15 @@ curl http://localhost:8505/health
 
 ### Metrics / 指标
 
-Get service metrics and configuration:
-获取服务指标和配置：
+Prometheus text format, only for requests that did not come through a proxy (Cloudflare /
+nginx requests get 404), i.e. from the host or the Docker network:
+Prometheus 文本格式，仅对未经代理的请求开放（经 Cloudflare / nginx 的请求返回 404）：
 
 ```bash
-curl http://localhost:8505/metrics
-```
-
-**Response:**
-```json
-{
-  "status": "healthy",
-  "version": "0.2.2",
-  "config": {
-    "max_content_length": 1000,
-    "rate_limit": "100 per minute",
-    "allowed_types": ["qrcode", "barcode"]
-  }
-}
+curl http://127.0.0.1:8505/metrics
+# qr_build_info{version="...",rate_limit="100 per minute"} 1
+# qr_http_requests_total{endpoint="/generate",status="200"} 42
+# qr_render_seconds_count{type="qrcode"} 40
 ```
 
 ### Generate QR Code (Default) / 生成二维码 (默认)
@@ -261,9 +254,13 @@ It does **not** stop someone from photocopying a genuine code (that needs per-it
    # writes secrets/signing_key.apikey (0600; never printed) and prints the key id and SIGNING_API_KEY_HASHES=...
    ```
 
-2. Put `SIGNING_API_KEY_HASHES=...` in `.env` and redeploy. `scripts/deploy_local.sh` adds
+2. Put `SIGNING_API_KEY_HASHES=...` and `SIGNING_ALLOWED_HOSTS=` (the hosts your codes point to,
+   e.g. `id.gs1.org`) in `.env` and redeploy. `scripts/deploy_local.sh` adds
    `docker-compose.signing.yml` automatically when `secrets/signing_key.pem` exists; the key is mounted
-   read-only as a Docker secret.
+   read-only as a Docker secret. Give every further calling system its own labelled key:
+   `python scripts/gen_api_key.py secrets/n8n.apikey n8n`, then append the printed `n8n:<hash>`
+   (comma-separated). Keep `/sign` off the public hostname: see
+   [docs/deployment-security.md](docs/deployment-security.md).
 
 3. Sign, render, verify:
 
@@ -565,28 +562,32 @@ Environment variables:
 | `GENERATE_RATE_LIMIT` | `50 per minute` | Limit per client IP on `/generate` |
 | `SIGNING_KEY_FILE` | *(empty)* | Ed25519 private key (PEM) for `POST /sign`, normally `/run/secrets/qr_signing_key` |
 | `SIGNING_PUBLIC_KEY_FILES` | *(empty)* | Comma-separated PEM public keys of retired keys, still accepted by `/verify` |
-| `SIGNING_API_KEY_HASHES` | *(empty)* | Comma-separated SHA-256 hex of API keys allowed to sign |
+| `SIGNING_API_KEY_HASHES` | *(empty)* | Comma-separated `label:sha256hex` entries of API keys allowed to sign (one per caller; the label is logged). Bare hashes still work |
+| `SIGNING_ALLOWED_HOSTS` | *(empty)* | Comma-separated hosts `/sign` may sign and `/verify` accepts, e.g. `id.gs1.org`. Empty = any https host (a warning is logged) |
+| `SIGN_INTERNAL_ONLY` | `false` | `true` = `/sign` answers 404 to requests that came through a proxy (Cloudflare, nginx) |
+| `LOG_FORMAT` | `text` | `json` = one JSON object per log line (compose default); both include the request ID |
 | `SIGN_RATE_LIMIT` | `30 per minute` | Limit per client IP on `/sign` |
 | `PROXY_COUNT` | `0` | Number of reverse proxies in front of the app (`1` for a Cloudflare Tunnel or a single nginx). Trusts their `X-Forwarded-For` / `X-Forwarded-Proto`, so rate limits count real client IPs. Only set it when the port is reachable through those proxies alone |
 | `SWAGGER_HOST` | *(empty)* | Public host for the OpenAPI `servers` list, e.g. `qr.example.com`. Empty = no servers list, so Swagger UI calls the same scheme and host the docs page was opened on |
 | `SWAGGER_SCHEMES` | `https,http` | Protocols listed for `SWAGGER_HOST` (first is the default); ignored when `SWAGGER_HOST` is empty |
 
-Rate limits are stored in memory, so each gunicorn worker counts separately. Behind a reverse proxy (Cloudflare Tunnel, nginx), every request arrives from the proxy's address and all clients would share one limit: set `PROXY_COUNT=1` and bind the port to localhost (`QR_HOST_PORT=127.0.0.1:8505`) so only the proxy can reach it.
+Rate limits are stored in memory in the single gunicorn worker; the main defence should be a Cloudflare rate limiting rule (see [docs/deployment-security.md](docs/deployment-security.md)). Behind a reverse proxy (Cloudflare Tunnel, nginx), every request arrives from the proxy's address and all clients would share one limit: set `PROXY_COUNT=1` and bind the port to localhost (`QR_HOST_PORT=127.0.0.1:8505`) so only the proxy can reach it.
 
-速率限制保存在内存中，每个 gunicorn worker 独立计数。部署在反向代理（Cloudflare Tunnel、nginx）后时，所有请求都来自代理地址，所有客户端会共用一个额度：请设置 `PROXY_COUNT=1`，并把端口只绑定到本机（`QR_HOST_PORT=127.0.0.1:8505`），确保只有代理能访问。
+速率限制保存在唯一的 gunicorn worker 内存中；主防线建议用 Cloudflare 限流规则（见 [docs/deployment-security.md](docs/deployment-security.md)）。部署在反向代理（Cloudflare Tunnel、nginx）后时，所有请求都来自代理地址，所有客户端会共用一个额度：请设置 `PROXY_COUNT=1`，并把端口只绑定到本机（`QR_HOST_PORT=127.0.0.1:8505`），确保只有代理能访问。
 
 Example `.env` next to `docker-compose.yml` (not committed) / 示例 `.env`（不提交）:
 
 ```bash
 QR_HOST_PORT=127.0.0.1:8505
 PROXY_COUNT=1
+SIGNING_ALLOWED_HOSTS=id.gs1.org
 ```
 
 ## Performance / 性能
 
 - **Response time**: ~50-200ms per request (depends on content size)
-- **Memory usage**: ~50-100MB
-- **Concurrency**: Supports multiple workers with gunicorn
+- **Memory usage**: ~60 MB idle, ~130 MB peak under 24 concurrent large renders (images are capped at 4096 px per side / 8 MP)
+- **Concurrency**: 1 gunicorn worker × 4 threads (rendering is CPU-bound; the container gets half a CPU)
 
 ## Related Project / 姊妹项目
 
