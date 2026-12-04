@@ -1,3 +1,5 @@
 {
-  "_comment": "Reviewed advisories for vendored front-end code. Remove an entry once the vendored version no longer has it."
+  "_comment": "Reviewed advisories for vendored front-end code. Remove an entry once the vendored version no longer has it.",
+  "GHSA-hrxw-jjj6-2g2j": "DOMPurify SAFE_FOR_TEMPLATES bypass (nested <form>). Swagger UI never enables SAFE_FOR_TEMPLATES (the bundle only reads DOMPurify's own default), and only our own openapi.json is sanitized (queryConfigEnabled is false). Fixed in DOMPurify 3.5.0; no Swagger UI release bundles it yet.",
+  "GHSA-qm7q-q8h9-jg8q": "DOMPurify SAFE_FOR_TEMPLATES bypass (template expressions reassembled). Same reasoning: SAFE_FOR_TEMPLATES is never enabled. Fixed in DOMPurify 3.4.18; no Swagger UI release bundles it yet."
 }

@@ -75,11 +75,11 @@
             "name": "scale",
             "in": "query",
             "required": false,
-            "description": "每个模块的像素数 · Pixels per module (不能与 size 同时使用)",
+            "description": "每个模块的像素数 · Pixels per module (不能与 size 同时使用)。输出图片单边不超过 4096 px、总计不超过 8 百万像素 · Output is limited to 4096 px per side and 8 megapixels",
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 40
+              "maximum": 20
             }
           },
           {

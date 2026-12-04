@@ -94,6 +94,11 @@ class TestTools:
         [
             ("generate_code", {"content": "x", "type": "ean13"}, "12 or 13 digits"),
             ("generate_code", {"content": "x", "scale": 2, "size": 200}, "either"),
+            # Same content rules as the HTTP API (codes.validate_content)
+            ("generate_code", {"content": "A" * 500, "type": "barcode"}, "maximum length"),
+            ("generate_code", {"content": "", "type": "qrcode"}, "Missing 'content'"),
+            ("generate_code", {"content": "订单", "type": "barcode"}, "ASCII"),
+            ("generate_code", {"content": "x", "type": "ean13", "scale": 21}, "between 1 and 20"),
             ("generate_gs1_code", {"gtin": "9506000134353"}, "expected '2'"),
             ("build_gs1_digital_link", {"gtin": "9506000134352", "batch": "a b"}, "set 82"),
         ],

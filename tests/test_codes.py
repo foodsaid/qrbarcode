@@ -210,9 +210,59 @@ class TestValidation:
     def test_qr_overflow_is_client_error(self):
         """Test that content beyond QR capacity (version 40, ec H) is a CodeError."""
         with pytest.raises(CodeError, match="too long"):
-            render("qrcode", "x" * 1300, RenderOptions(ec="H"))  # H holds 1273 bytes
+            render("qrcode", "中" * 500, RenderOptions(ec="H"))  # 1500 bytes; H holds 1273
 
     def test_check_digit(self):
         """Test the GS1 mod-10 check digit on published examples."""
         assert codes.gs1_check_digit("950600013435") == 2
         assert codes.gs1_check_digit("590123412345") == 7
+
+
+class TestPixelLimit:
+    """Output images are capped before rendering (memory safety under concurrency)."""
+
+    def test_scale_above_20_rejected(self):
+        """Test the scale bound."""
+        with pytest.raises(CodeError, match="between 1 and 20"):
+            parse_options({"scale": "21"})
+
+    @pytest.mark.parametrize(
+        "kind, content, opts",
+        [
+            ("barcode", "A" * 64, RenderOptions(scale=20)),
+            ("qrcode", "x" * 1000, RenderOptions(scale=20, ec="H")),
+            ("datamatrix", "x" * 1000, RenderOptions(size=4096)),
+            ("qrcode", "x" * 1000, RenderOptions(size=4096, ec="H")),
+            ("barcode", "A" * 64, RenderOptions(scale=20, format="svg")),
+        ],
+    )
+    def test_oversized_images_rejected(self, kind, content, opts):
+        """Test that images over 4096 px per side or 8 MP are a client error."""
+        with pytest.raises(CodeError, match="limit is 4096 px per side and 8 megapixels"):
+            render(kind, content, opts)
+
+    @pytest.mark.parametrize(
+        "kind, content, opts",
+        [
+            ("ean13", "590123412345", RenderOptions(scale=20)),
+            ("ean13", "590123412345", RenderOptions(size=3000, text=False)),
+            ("barcode", "A" * 64, RenderOptions()),
+            ("barcode", "A" * 20, RenderOptions(size=4096)),
+            ("qrcode", "x" * 1000, RenderOptions(scale=15, ec="H")),
+            ("datamatrix", "x" * 1000, RenderOptions(size=2800)),
+        ],
+    )
+    def test_images_within_limits(self, kind, content, opts):
+        """Test that the pre-render estimate allows these and the result really fits."""
+        width, height = png_size(render(kind, content, opts)[0])
+        assert max(width, height) <= codes.MAX_SIDE_PX
+        assert width * height <= codes.MAX_PIXELS
+
+    def test_code128_width_estimate_matches_output(self):
+        """Test that the Code 128 width estimate is the rendered width."""
+        for scale in (2, 3, 5):
+            opts = RenderOptions(scale=scale)
+            width = png_size(render("barcode", "ORDER-2026-0001", opts)[0])[0]
+            modules = len(barcode.get("code128", "ORDER-2026-0001").build()[0])
+            expected = modules * scale + 2 * codes.BARCODE_QUIET_ZONE * codes.BARCODE_DPI / 25.4
+            assert abs(width - expected) <= 2
