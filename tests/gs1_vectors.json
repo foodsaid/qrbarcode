@@ -137,6 +137,41 @@
         "domain": "https://user:pw@evil.example"
       },
       "error": "https URL"
+    },
+    {
+      "input": {
+        "gtin": "9506000134352",
+        "domain": "https://evil.example:abc/p q"
+      },
+      "error": "https URL"
+    },
+    {
+      "input": {
+        "gtin": "9506000134352",
+        "domain": "https://evil.example/p q"
+      },
+      "error": "https URL"
+    },
+    {
+      "input": {
+        "gtin": "9506000134352",
+        "domain": "https://evil.example:99999"
+      },
+      "error": "https URL"
+    },
+    {
+      "input": {
+        "gtin": "9506000134352",
+        "domain": "https://evil.example:/x"
+      },
+      "error": "https URL"
+    },
+    {
+      "input": {
+        "gtin": "9506000134352",
+        "domain": "https://evil.example/a%2Fb"
+      },
+      "error": "https URL"
     }
   ]
 }

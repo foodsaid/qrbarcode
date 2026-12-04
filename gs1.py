@@ -107,7 +107,15 @@ def normalize_text(name: str, raw: str) -> str:
 
 def normalize_resolver(raw: str) -> str:
     """An https origin with an optional path prefix, no query, fragment or credentials."""
+    error = CodeError(
+        "'domain' must be an https URL (host, optional port and path of letters, digits "
+        "and . _ ~ -) without query, fragment or credentials"
+    )
     parts = urlsplit(raw.strip())
+    try:
+        port = parts.port  # ValueError for a non-numeric or out-of-range port
+    except ValueError:
+        raise error from None
     if (
         parts.scheme != "https"
         or not parts.hostname
@@ -116,9 +124,13 @@ def normalize_resolver(raw: str) -> str:
         or parts.username
         or parts.password
         or not re.fullmatch(r"[A-Za-z0-9.-]+", parts.hostname)
+        # Printed labels cannot be recalled, so only plain path segments are accepted
+        or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*/?", parts.path)
+        or parts.netloc.endswith(":")
     ):
-        raise CodeError("'domain' must be an https URL without query, fragment or credentials")
-    return f"https://{parts.netloc}{parts.path.rstrip('/')}"
+        raise error
+    host = parts.hostname if port is None else f"{parts.hostname}:{port}"
+    return f"https://{host}{parts.path.rstrip('/')}"
 
 
 def build(args: Mapping[str, str]) -> TradeItem:

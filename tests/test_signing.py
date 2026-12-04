@@ -247,6 +247,12 @@ class TestApi:
         data = client.post("/sign", json=body, headers=AUTH).get_json()
         assert data["url"].startswith(DL + "&kid=" + data["kid"] + "&sig=")
 
+    def test_sign_ignores_boolean_fields(self, client):
+        """Test that JSON true is not turned into the batch text "True"."""
+        body = {"gtin": "9506000134352", "batch": True}
+        data = client.post("/sign", json=body, headers=AUTH).get_json()
+        assert "/10/" not in data["url"]
+
     @pytest.mark.parametrize(
         "body, status",
         [

@@ -119,7 +119,8 @@ def generate_code(
     For GTIN + batch/expiry use generate_gs1_code instead.
 
     Options: `format` png returns an image, svg returns SVG markup for printing at any size.
-    `scale` is pixels per module (1-40) or `size` a target width in pixels (64-4096), not both.
+    `scale` is pixels per module (1-20) or `size` a target width in pixels (64-4096), not both;
+    images are limited to 4096 px per side and 8 megapixels.
     `border` is the quiet zone in modules (not for ean13). `ec` is QR error correction
     (M or Q for worn packaging). `text` shows digits under 1D codes.
     """

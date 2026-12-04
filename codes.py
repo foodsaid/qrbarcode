@@ -34,9 +34,19 @@ EC_LEVELS = {
     "H": qrcode.constants.ERROR_CORRECT_H,
 }
 
-SCALE_RANGE = (1, 40)
+# scale above 20 only inflates memory: the largest QR / Data Matrix already reaches ~4000 px
+SCALE_RANGE = (1, 20)
 SIZE_RANGE = (64, 4096)
 BORDER_RANGE = (0, 10)
+
+# Output image limits, checked before rendering. Peak memory is a few times the pixel
+# count, so these keep one request to a few tens of MB.
+MAX_SIDE_PX = 4096
+MAX_PIXELS = 8_000_000
+
+# Content limits (EAN-13 content is checked digit by digit in normalize_ean13)
+MAX_CONTENT_LENGTH = 1000
+BARCODE_MAX_LENGTH = 64
 
 # Defaults (pixels per module, quiet zone in modules)
 QR_SCALE, QR_BORDER = 10, 1
@@ -121,6 +131,31 @@ def parse_options(args: Mapping[str, str]) -> RenderOptions:
     )
 
 
+def validate_content(kind: str, content: str) -> None:
+    """Content rules shared by every caller (HTTP API, MCP). Raises CodeError."""
+    if not content:
+        raise CodeError("Missing 'content' parameter")
+    if kind == "barcode":
+        if len(content) > BARCODE_MAX_LENGTH:
+            raise CodeError(
+                f"Barcode content exceeds maximum length of {BARCODE_MAX_LENGTH} characters"
+            )
+        # Code 128 encodes ASCII 0-127 only
+        if not content.isascii():
+            raise CodeError("Barcode content must contain only ASCII characters")
+    elif kind != "ean13" and len(content) > MAX_CONTENT_LENGTH:
+        raise CodeError(f"Content exceeds maximum length of {MAX_CONTENT_LENGTH} characters")
+
+
+def _check_pixels(width: float, height: float) -> None:
+    """Reject an output image larger than MAX_SIDE_PX per side or MAX_PIXELS in total."""
+    if max(width, height) > MAX_SIDE_PX or width * height > MAX_PIXELS:
+        raise CodeError(
+            f"Image would be {int(width)}x{int(height)} px; the limit is {MAX_SIDE_PX} px per "
+            f"side and {MAX_PIXELS // 1_000_000} megapixels. Use a smaller 'scale' or 'size'"
+        )
+
+
 def gs1_check_digit(digits: str) -> int:
     """GS1 mod-10 check digit for the digits preceding it (GTIN, EAN, GLN ...)."""
     total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(digits)))
@@ -199,6 +234,8 @@ def _render_qrcode(content: str, opts: RenderOptions) -> bytes:
         qr.box_size = _fit_scale(opts.size, qr.modules_count + 2 * border)
     else:
         qr.box_size = opts.scale or QR_SCALE
+    side = (qr.modules_count + 2 * border) * qr.box_size
+    _check_pixels(side, side)
     buf = io.BytesIO()
     if opts.format == "svg":
         qr.make_image(image_factory=qrcode.image.svg.SvgPathImage).save(buf)
@@ -210,13 +247,15 @@ def _render_qrcode(content: str, opts: RenderOptions) -> bytes:
 def _render_code128(content: str, opts: RenderOptions) -> bytes:
     module_width = BARCODE_MODULE_WIDTH
     px_per_module = opts.scale
+    modules = len(barcode.get("code128", content).build()[0])
     if opts.size is not None:
-        modules = len(barcode.get("code128", content).build()[0])
         quiet_px = BARCODE_QUIET_ZONE * BARCODE_DPI / 25.4
         px_per_module = _fit_scale(int(opts.size - 2 * quiet_px), modules)
     if px_per_module is not None:
         module_width = px_per_module * 25.4 / BARCODE_DPI
     quiet_zone = BARCODE_QUIET_ZONE if opts.border is None else opts.border * module_width
+    # Only the width grows with content and scale; the height is fixed (about 320 px)
+    _check_pixels((modules * module_width + 2 * quiet_zone) * BARCODE_DPI / 25.4, 1)
     writer = SVGWriter() if opts.format == "svg" else ImageWriter()
     buf = io.BytesIO()
     barcode.get("code128", content, writer=writer).write(
@@ -242,6 +281,7 @@ def _render_datamatrix(content: str, opts: RenderOptions, gs1: bool = False) -> 
         scale = _fit_scale(opts.size, max(matrix.size) + 2 * border)
     else:
         scale = opts.scale or DATAMATRIX_SCALE
+    _check_pixels((matrix.width + 2 * border) * scale, (matrix.height + 2 * border) * scale)
     if opts.format == "svg":
         return _matrix_svg(matrix, scale, border, "GS1 Data Matrix" if gs1 else "Data Matrix")
     return _matrix_png(matrix, scale, border)
@@ -270,6 +310,10 @@ def _render_ean13(content: str, opts: RenderOptions) -> bytes:
         scale = _fit_scale(opts.size, 113)
     else:
         scale = opts.scale or EAN13_SCALE
+    unit_height, unit_width = symbol.to_image(
+        scale=1, add_hrt=opts.text, add_quiet_zones=True
+    ).shape
+    _check_pixels(unit_width * scale, unit_height * scale)
     if opts.format == "svg":
         return symbol.to_svg(scale=scale, add_hrt=opts.text, add_quiet_zones=True).encode()
     raw = symbol.to_image(scale=scale, add_hrt=opts.text, add_quiet_zones=True)
@@ -291,14 +335,15 @@ def render_gs1_datamatrix(element_string: str, opts: RenderOptions) -> Tuple[byt
 
 def render(kind: str, content: str, opts: RenderOptions) -> Tuple[bytes, str]:
     """Render `content` as `kind`; returns (image bytes, mimetype). Raises CodeError."""
+    if kind not in KINDS:
+        raise CodeError(f"Invalid type. Must be one of: {', '.join(KINDS)}")
+    validate_content(kind, content)
     if kind == "qrcode":
         data = _render_qrcode(content, opts)
     elif kind == "barcode":
         data = _render_code128(content, opts)
     elif kind == "datamatrix":
         data = _render_datamatrix(content, opts)
-    elif kind == "ean13":
+    else:  # ean13
         data = _render_ean13(content, opts)
-    else:
-        raise CodeError(f"Invalid type. Must be one of: {', '.join(KINDS)}")
     return data, FORMATS[opts.format]

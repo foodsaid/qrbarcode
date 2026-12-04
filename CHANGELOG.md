@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Memory exhaustion under concurrent requests (16 parallel `ean13&scale=40` requests took the workers from 108 MB to 592 MB, past the 256 MB container limit): output images are now checked before rendering and limited to 4096 px per side and 8 megapixels (400 with a clear message); `scale` is limited to 1–20 (was 1–40)
+- gunicorn runs 1 worker (was 2; rendering is CPU-bound and the container has half a CPU), recycles it every ~500 requests, and the image sets `MALLOC_ARENA_MAX=2`. The same load now peaks at about 130 MB
+- Content rules (non-empty, length limits, ASCII-only Code 128) moved from `main.py` into `codes.render`, so the MCP `generate_code` tool enforces them too; it previously accepted 500-character Code 128 and empty QR content, and non-ASCII Code 128 raised a library error
+- Log injection: CR/LF in a request path are escaped in both the app's 404 log line and gunicorn's access log, so a crafted URL cannot forge log lines
+- `DEBUG=true` (`make run-dev`) binds `127.0.0.1` only, so the Werkzeug debugger is never reachable from the network
+- GS1 `domain` must have a numeric port (if any) and a path of plain segments (letters, digits, `. _ ~ -`); `https://evil.example:abc/p q` and similar no longer produce invalid Digital Links
+- CI, `make` and pre-commit now run flake8, black, isort, mypy and bandit on every module and `scripts/`, not only `main.py`
+
+### Changed
+- `429` responses carry `Retry-After` (and `X-RateLimit-*` headers on every rate-limited endpoint) so clients such as n8n back off correctly
+- Error messages and `/metrics` list the types in a fixed order
+- `/generate` reports `QR code generation error` (not `Barcode ...`) when a `gs1qr` render fails
+- `/sign` ignores JSON booleans instead of turning `true` into the text `"True"`
+- README and `run_local.sh`: `docker run` uses the same hardening flags as compose and publishes on `127.0.0.1`; the README states the image's Python version (3.15)
+
 ### Fixed
 - Docker builds (CI and `scripts/deploy_local.sh`) no longer reuse a cached `apt-get upgrade` layer: the runtime stage is rebuilt uncached (`--no-cache-filter runtime`), so Debian security fixes released after the last build are applied (e.g. CVE-2026-124851 in `libzstd1`, which the Trivy scan caught while the cached image still had the old package)
 

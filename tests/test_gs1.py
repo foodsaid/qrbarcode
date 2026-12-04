@@ -136,6 +136,12 @@ class TestApi:
         assert response.status_code == 400
         assert "check digit" in response.get_json()["error"]
 
+    def test_domain_with_port_and_path(self):
+        """Test that a numeric port and a plain path prefix are kept."""
+        item = gs1.build({"gtin": "9506000134352"})
+        uri = item.digital_link("https://qr.example.com:8443/dl/")
+        assert uri == "https://qr.example.com:8443/dl/01/09506000134352"
+
     def test_generate_gs1qr_with_domain(self, client):
         """Test /generate?type=gs1qr builds the Digital Link on a custom resolver."""
         response = client.get(

@@ -46,8 +46,11 @@ build_image() {
 run_container() {
     echo "Starting service on port ${PORT}..."
     if ! docker run -d \
-        -p "${PORT}:${PORT}" \
+        -p "127.0.0.1:${PORT}:${PORT}" \
         -e PORT="${PORT}" \
+        --read-only --tmpfs /tmp:size=16m \
+        --cap-drop ALL --security-opt no-new-privileges:true \
+        --memory 256m \
         --name "${SERVICE_NAME}" \
         --restart unless-stopped \
         "${IMAGE_NAME}"; then

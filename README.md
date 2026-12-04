@@ -27,7 +27,7 @@ A lightweight, Dockerized microservice for generating QR codes (optimized for pr
 - Docker Compose (optional / 可选)
 
 ### For Local Development / 本地开发
-- Python 3.12+ (3.13 recommended, same as the Docker image / 推荐 3.13，与 Docker 镜像一致)
+- Python 3.12+ (the Docker image runs 3.15; CI tests 3.12–3.15 / Docker 镜像使用 3.15，CI 覆盖 3.12–3.15)
 - pip 23.0+
 
 ## Quick Start / 快速开始
@@ -44,12 +44,17 @@ docker build -t qr-service .
 
 **Default Port / 默认端口 (8505 on the host, 8080 inside the container / 宿主机 8505，容器内 8080):**
 ```bash
-docker run -d -p 8505:8080 --name qr-service qr-service
+docker run -d -p 127.0.0.1:8505:8080 --read-only --tmpfs /tmp:size=16m --cap-drop ALL --security-opt no-new-privileges:true --memory 256m \
+  --name qr-service qr-service
 ```
+
+The flags match `docker-compose.yml`: read-only root filesystem, no Linux capabilities, 256 MB memory limit. `127.0.0.1:` keeps the port off the LAN (Docker's published ports bypass host firewalls such as ufw); drop it only when other machines must reach the service directly.
+这些参数与 `docker-compose.yml` 一致（只读根文件系统、去掉全部 Linux 权限、256 MB 内存上限）。`127.0.0.1:` 让端口只在本机可访问（Docker 发布的端口会绕过 ufw 等主机防火墙），只有需要局域网直接访问时才去掉。
 
 **Custom Port / 自定义端口 (e.g., 9090):**
 ```bash
-docker run -d -p 9090:9090 -e PORT=9090 --name qr-service-custom qr-service
+docker run -d -p 127.0.0.1:9090:9090 -e PORT=9090 --read-only --tmpfs /tmp:size=16m --cap-drop ALL --security-opt no-new-privileges:true --memory 256m \
+  --name qr-service-custom qr-service
 ```
 
 #### 3. Verify Service is Running / 验证服务运行
@@ -100,9 +105,11 @@ pip install --require-hashes -r requirements.txt
 # Run the service / 运行服务
 PORT=8505 python main.py
 
-# Or with gunicorn / 或使用 gunicorn
-gunicorn --bind 0.0.0.0:8505 main:app
+# Or with gunicorn and the production settings / 或使用 gunicorn 及生产配置
+PORT=8505 gunicorn --config gunicorn.conf.py main:app
 ```
+
+`DEBUG=true` (`make run-dev`) enables the Werkzeug debugger and therefore listens on `127.0.0.1` only. / `DEBUG=true`（`make run-dev`）会启用 Werkzeug 调试器，因此只监听 `127.0.0.1`。
 
 ## Usage / 使用方法
 
@@ -205,7 +212,7 @@ curl "http://localhost:8505/generate?content=LOT-42&type=datamatrix&scale=4&bord
 | :--- | :--- | :--- |
 | `type` | `qrcode`, `barcode` (Code 128), `datamatrix`, `ean13` | `qrcode` |
 | `format` | `png`, `svg` | `png` |
-| `scale` | 1–40 pixels per module (not with `size`) | per type |
+| `scale` | 1–20 pixels per module (not with `size`); images are capped at 4096 px per side and 8 MP | per type |
 | `size` | 64–4096 px target width (not with `scale`) | — |
 | `border` | 0–10 modules of quiet zone (not for EAN-13) | QR / Data Matrix 1 |
 | `ec` | `L`, `M`, `Q`, `H` (QR only) | `L` |

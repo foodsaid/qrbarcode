@@ -44,27 +44,30 @@ test-verbose: ## Run tests with verbose output
 	pytest -v
 
 coverage: ## Run tests with coverage report
-	pytest --cov=main --cov-report=term --cov-report=html
+	pytest --cov=main --cov=codes --cov=gs1 --cov=signing --cov=qr_mcp --cov-report=term --cov-report=html
 	@echo "Coverage report generated in htmlcov/index.html"
 
+# Every module and script, not only main.py
+PY_SRC := $(wildcard *.py) scripts
+
 lint: ## Run linting checks
-	flake8 main.py tests/
+	flake8 $(PY_SRC) tests/
 	@echo "✓ Linting passed"
 
 format: ## Format code with black
-	black main.py tests/
-	isort main.py tests/
+	black $(PY_SRC) tests/
+	isort --profile black --line-length 100 $(PY_SRC) tests/
 	@echo "✓ Code formatted"
 
 format-check: ## Check code formatting without modifying
-	black --check main.py tests/
-	isort --check main.py tests/
+	black --check $(PY_SRC) tests/
+	isort --check --profile black --line-length 100 $(PY_SRC) tests/
 
 type-check: ## Run type checking with mypy
-	mypy main.py --ignore-missing-imports
+	mypy $(wildcard *.py scripts/*.py) --ignore-missing-imports
 
 security: ## Run security checks
-	bandit -r main.py
+	bandit -c pyproject.toml -r $(PY_SRC)
 	$(MAKE) audit
 
 qa: lint type-check security test ## Run all quality assurance checks
@@ -134,7 +137,7 @@ docs: ## Open API documentation in browser
 run: ## Run the application locally on port 8505
 	PORT=8505 python main.py
 
-run-dev: ## Run the application in development mode
+run-dev: ## Run the application in development mode (debugger; listens on 127.0.0.1 only)
 	DEBUG=true PORT=8505 python main.py
 
 pre-commit: ## Run pre-commit hooks on all files

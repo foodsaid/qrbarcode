@@ -2,6 +2,9 @@
 Unit tests for the QR Code and Barcode generation service.
 """
 
+import runpy
+from pathlib import Path
+
 import pytest
 from flask import Response
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -16,7 +19,6 @@ from main import (
     app,
     config,
     limiter,
-    validate_input,
 )
 
 
@@ -39,65 +41,44 @@ class TestHealthCheck:
         assert response.data == b"OK"
 
 
-class TestValidateInput:
-    """Tests for input validation function."""
+class TestValidateContent:
+    """Tests for the content rules in codes.validate_content (shared by HTTP and MCP)."""
 
-    def test_valid_qrcode_input(self):
-        """Test validation with valid QR code input."""
-        is_valid, error = validate_input("Hello World", "qrcode")
-        assert is_valid is True
-        assert error == ""
+    @pytest.mark.parametrize(
+        "content, kind",
+        [
+            ("Hello World", "qrcode"),
+            ("ABC123", "barcode"),
+            ("ORDER-2026@01#001", "barcode"),
+            ("A" * 64, "barcode"),
+            ("x" * 1000, "datamatrix"),
+        ],
+    )
+    def test_valid(self, content, kind):
+        """Test that valid content passes."""
+        codes.validate_content(kind, content)
 
-    def test_valid_barcode_input(self):
-        """Test validation with valid barcode input."""
-        is_valid, error = validate_input("ABC123", "barcode")
-        assert is_valid is True
-        assert error == ""
+    @pytest.mark.parametrize(
+        "content, kind, message",
+        [
+            ("", "qrcode", "Missing"),
+            ("x" * 1001, "qrcode", "exceeds maximum length"),
+            ("A" * 65, "barcode", "64"),
+            ("Hello世界", "barcode", "ASCII"),
+        ],
+    )
+    def test_invalid(self, content, kind, message):
+        """Test that invalid content is rejected with a readable message."""
+        with pytest.raises(codes.CodeError, match=message):
+            codes.validate_content(kind, content)
 
-    def test_empty_content(self):
-        """Test validation with empty content."""
-        is_valid, error = validate_input("", "qrcode")
-        assert is_valid is False
-        assert "Missing" in error
-
-    def test_content_too_long(self):
-        """Test validation with content exceeding max length."""
-        long_content = "x" * 1001
-        is_valid, error = validate_input(long_content, "qrcode")
-        assert is_valid is False
-        assert "exceeds maximum length" in error
-
-    def test_invalid_type(self):
-        """Test validation with invalid type parameter."""
-        is_valid, error = validate_input("test", "invalid_type")
-        assert is_valid is False
-        assert "Invalid type" in error
-
-    def test_barcode_special_chars_valid(self):
-        """Test validation with special characters in barcode (should pass)."""
-        is_valid, error = validate_input("ORDER-2026@01#001", "barcode")
-        assert is_valid is True
-        assert error == ""
-
-    def test_barcode_max_length(self):
-        """Test barcode validation with 64 characters (max allowed)."""
-        content_64 = "A" * 64
-        is_valid, error = validate_input(content_64, "barcode")
-        assert is_valid is True
-        assert error == ""
-
-    def test_barcode_exceeds_max_length(self):
-        """Test barcode validation exceeding 64 character limit."""
-        content_65 = "A" * 65
-        is_valid, error = validate_input(content_65, "barcode")
-        assert is_valid is False
-        assert "64" in error
-
-    def test_barcode_non_ascii(self):
-        """Test barcode validation with non-ASCII characters (should fail)."""
-        is_valid, error = validate_input("Hello世界", "barcode")
-        assert is_valid is False
-        assert "ASCII" in error
+    def test_invalid_type_lists_types_in_order(self, client):
+        """Test that the invalid-type message lists the types in a stable order."""
+        response = client.get("/generate?content=test&type=invalid_type")
+        assert response.status_code == 400
+        assert response.data.decode() == (
+            "Invalid type. Must be one of: qrcode, barcode, datamatrix, ean13, gs1qr, gs1datamatrix"
+        )
 
 
 class TestSecurityHeaders:
@@ -159,6 +140,17 @@ class TestSecurityHeaders:
         response = client.get("/generate?content=ABC&type=barcode")
         assert response.status_code == 500
         assert response.data == b"Barcode generation error"
+
+    def test_gs1qr_generation_error_names_qr_code(self, client, monkeypatch):
+        """Test that a failing GS1 QR render reports a QR code error, not a barcode error."""
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("codes._render_qrcode", boom)
+        response = client.get("/generate?type=gs1qr&gtin=9506000134352")
+        assert response.status_code == 500
+        assert response.data == b"QR code generation error"
 
 
 class TestGenerateEndpoint:
@@ -279,6 +271,20 @@ class TestErrorHandlers:
         assert response.status_code == 404
         assert b"not found" in response.data.lower()
 
+    def test_gunicorn_access_log_escapes_control_characters(self):
+        """Test that gunicorn's access log escapes CR/LF in request fields."""
+        conf = runpy.run_path(str(Path(__file__).parent.parent / "gunicorn.conf.py"))
+        assert conf["escape_controls"]("/nope\r\nforged") == "/nope\\x0d\\x0aforged"
+        assert conf["logger_class"].__name__ == "SafeAccessLogger"
+        assert conf["workers"] == 1 and conf["max_requests"] > 0
+
+    def test_404_path_cannot_forge_log_lines(self, client, caplog):
+        """Test that CR/LF in a 404 path are escaped in the log (no injected lines)."""
+        client.get("/nope%0a2026-12-04 - main - INFO - forged line")
+        messages = [r.getMessage() for r in caplog.records if "404" in r.getMessage()]
+        assert messages and all("\n" not in m for m in messages)
+        assert "\\n" in messages[0]
+
 
 class TestCaseSensitivity:
     """Tests for case sensitivity handling."""
@@ -389,7 +395,14 @@ class TestAPIDocs:
         """Test that documented limits and types agree with the runtime config."""
         params = {p["name"]: p for p in OPENAPI_SPEC["paths"]["/generate"]["get"]["parameters"]}
         assert params["content"]["schema"]["maxLength"] == config.MAX_CONTENT_LENGTH
-        assert set(params["type"]["schema"]["enum"]) == config.ALLOWED_TYPES
+        assert params["type"]["schema"]["enum"] == list(config.ALLOWED_TYPES)
+        for name, bounds in (
+            ("scale", codes.SCALE_RANGE),
+            ("size", codes.SIZE_RANGE),
+            ("border", codes.BORDER_RANGE),
+        ):
+            schema = params[name]["schema"]
+            assert (schema["minimum"], schema["maximum"]) == bounds, name
 
 
 class TestRateLimit:
@@ -403,6 +416,7 @@ class TestRateLimit:
         response = client.get("/generate?content=A")
         assert response.status_code == 429
         assert b"Rate limit exceeded" in response.data
+        assert int(response.headers["Retry-After"]) > 0
 
     def test_limit_counts_forwarded_client_ip_behind_proxy(self, client, monkeypatch):
         """Test that with PROXY_COUNT=1 each X-Forwarded-For client gets its own limit."""

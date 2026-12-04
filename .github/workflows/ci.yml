@@ -49,24 +49,23 @@ jobs:
         pip-audit --strict --require-hashes --disable-pip -r requirements-mcp.txt
         pip-audit --strict --require-hashes --disable-pip -r requirements-dev.txt
 
+    # Every module and script is checked, not only main.py (settings in .flake8 / pyproject.toml)
     - name: Lint with flake8
       run: |
-        # Stop the build if there are Python syntax errors or undefined names
-        flake8 main.py --count --select=E9,F63,F7,F82 --show-source --statistics
-        # Exit-zero treats all errors as warnings
-        flake8 main.py --count --exit-zero --max-complexity=10 --max-line-length=100 --statistics
+        flake8 *.py scripts/ tests/ --show-source
 
-    - name: Format check with black
+    - name: Format check with black and isort
       run: |
-        black --check main.py tests/
+        black --check *.py scripts/ tests/
+        isort --check --profile black --line-length 100 *.py scripts/ tests/
 
     - name: Type check with mypy
       run: |
-        mypy main.py --ignore-missing-imports
+        mypy *.py scripts/*.py --ignore-missing-imports
 
     - name: Security scan with bandit
       run: |
-        bandit -r main.py
+        bandit -c pyproject.toml -r *.py scripts/
 
     - name: Check CHANGELOG covers the current version
       run: |

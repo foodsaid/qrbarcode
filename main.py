@@ -23,7 +23,7 @@ import gs1
 import signing
 
 # Built from GS1 fields (gtin, batch, serial, dates) instead of `content`
-GS1_TYPES = {"gs1qr", "gs1datamatrix"}
+GS1_TYPES = ("gs1qr", "gs1datamatrix")
 
 __version__ = "0.2.2"
 
@@ -32,10 +32,10 @@ __version__ = "0.2.2"
 class Config:
     """Application configuration."""
 
-    MAX_CONTENT_LENGTH: int = 1000
-    BARCODE_MAX_LENGTH: int = 64
+    MAX_CONTENT_LENGTH: int = codes.MAX_CONTENT_LENGTH
     DEFAULT_PORT: int = 8080
-    ALLOWED_TYPES: set = field(default_factory=lambda: set(codes.KINDS) | GS1_TYPES)
+    # Ordered, so error messages and /metrics list the types the same way every time
+    ALLOWED_TYPES: Tuple[str, ...] = codes.KINDS + GS1_TYPES
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT: str = "100 per minute"  # Global default per client IP
     GENERATE_RATE_LIMIT: str = "50 per minute"  # Per client IP on /generate
@@ -83,6 +83,8 @@ config = Config()
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # only POST /sign has a (small) JSON body
 app.config["RATELIMIT_ENABLED"] = config.RATE_LIMIT_ENABLED
+# Retry-After (and X-RateLimit-*) headers, so clients such as n8n can back off correctly
+app.config["RATELIMIT_HEADERS_ENABLED"] = True
 if config.PROXY_COUNT > 0:
     app.wsgi_app = ProxyFix(  # type: ignore[method-assign]
         app.wsgi_app, x_for=config.PROXY_COUNT, x_proto=config.PROXY_COUNT
@@ -111,44 +113,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 # Never log request content or query strings: they may carry order or customer data.
-
-
-def validate_input(content: str, generate_type: str) -> Tuple[bool, str]:
-    """
-    Validate user input for content and type parameters.
-
-    Args:
-        content: The text content to encode
-        generate_type: Type of code to generate (one of codes.KINDS)
-
-    Returns:
-        Tuple of (is_valid, error_message)
-    """
-    if not content:
-        return False, "Missing 'content' parameter"
-
-    if generate_type not in config.ALLOWED_TYPES:
-        return False, f"Invalid type. Must be one of: {', '.join(config.ALLOWED_TYPES)}"
-
-    # Validate barcode content (Code128 supports ASCII characters 0-127)
-    if generate_type == "barcode":
-        if len(content) > config.BARCODE_MAX_LENGTH:
-            return (
-                False,
-                f"Barcode content exceeds maximum length of {config.BARCODE_MAX_LENGTH} characters",
-            )
-
-        # Check if all characters are printable ASCII (Code128 supports ASCII 0-127)
-        if not all(0 <= ord(char) < 128 for char in content):
-            return False, "Barcode content must contain only ASCII characters"
-    elif generate_type != "ean13":  # EAN-13 is checked digit by digit in codes.py
-        if len(content) > config.MAX_CONTENT_LENGTH:
-            return (
-                False,
-                f"Content exceeds maximum length of {config.MAX_CONTENT_LENGTH} characters",
-            )
-
-    return True, ""
 
 
 # API responses never need to load anything or be framed
@@ -215,10 +179,11 @@ def resolve_content(generate_type: str, args: Mapping[str, str]) -> str:
         if generate_type == "gs1qr":
             return item.digital_link(args.get("domain") or gs1.DEFAULT_RESOLVER)
         return item.element_string()
+    if generate_type not in config.ALLOWED_TYPES:
+        raise codes.CodeError(f"Invalid type. Must be one of: {', '.join(config.ALLOWED_TYPES)}")
     content = (args.get("content") or "").strip()
-    is_valid, error_msg = validate_input(content, generate_type)
-    if not is_valid:
-        raise codes.CodeError(error_msg)
+    # Same content rules as the MCP server; codes.render checks them again before rendering
+    codes.validate_content(generate_type, content)
     return content
 
 
@@ -248,7 +213,8 @@ def generate_code() -> Union[Response, Tuple[str, int]]:
         return e.public_message, 400
     except Exception as e:
         logger.error(f"{generate_type} generation failed: {type(e).__name__}", exc_info=True)
-        return f"{'QR code' if generate_type == 'qrcode' else 'Barcode'} generation error", 500
+        kind = "QR code" if generate_type in ("qrcode", "gs1qr") else "Barcode"
+        return f"{kind} generation error", 500
 
     response = send_file(io.BytesIO(data), mimetype=mimetype)
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -295,7 +261,10 @@ def sign() -> Union[Response, Tuple[Response, int]]:
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify({"error": "Body must be a JSON object"}), 400
-    fields = {k: str(v) for k, v in body.items() if isinstance(v, (str, int))}
+    # bool is an int subclass; JSON true/false are not valid field values
+    fields = {
+        k: str(v) for k, v in body.items() if isinstance(v, (str, int)) and not isinstance(v, bool)
+    }
     try:
         if "url" in fields:
             url = fields["url"]
@@ -387,7 +356,8 @@ def after_request(response: Response) -> Response:
 @app.errorhandler(404)
 def not_found(_error) -> Tuple[str, int]:
     """Handle 404 errors."""
-    logger.warning(f"404 error: {request.path}")
+    # %r escapes CR/LF so a crafted path cannot forge extra log lines
+    logger.warning("404 error: %r", request.path)
     return "Endpoint not found. Use /generate, /health, /metrics or /docs", 404
 
 
@@ -411,5 +381,7 @@ if __name__ == "__main__":
 
     logger.info(f"Starting QR/Barcode service on port {port} (debug={debug})")
     logger.info(f"API documentation available at http://localhost:{port}/docs")
-    # Binding all interfaces is intended: the service runs inside a container
-    app.run(host="0.0.0.0", port=port, debug=debug)  # nosec B104
+    # The Werkzeug debugger runs arbitrary code, so debug mode only listens on loopback.
+    # Otherwise binding all interfaces is intended: the service runs inside a container.
+    host = "127.0.0.1" if debug else "0.0.0.0"  # nosec B104
+    app.run(host=host, port=port, debug=debug)
