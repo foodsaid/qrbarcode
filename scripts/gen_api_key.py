@@ -1,50 +1,49 @@
-"""Create an API key for one more system that calls POST /sign.
+"""Create a bearer token for one system that calls POST /sign.
 
     python scripts/gen_api_key.py secrets/n8n.apikey n8n
 
-Writes a new API key to the file (mode 0600, never overwritten) and prints the
-``label:sha256`` entry to append, comma-separated, to SIGNING_API_KEY_HASHES. Each caller
-gets its own key, so logs name the caller and one key can be revoked without the others.
-The key itself is never printed; hand the file's content to that system, then delete it.
+Writes a new random token to the file (mode 0600, never overwritten) and prints the
+``label:scrypt$salt$hash`` entry to add, comma-separated, to SIGNING_CALLERS. Each caller
+gets its own token, so logs name the caller and one token can be revoked alone. The token
+itself is never printed; hand the file's content to that system, then delete the file.
 """
 
-import hashlib
 import os
-import re
 import secrets
 import sys
 from pathlib import Path
 
-
-def valid_label(label: str) -> bool:
-    """Labels appear in logs and in the env var: keep them short and plain."""
-    return re.fullmatch(r"[A-Za-z0-9_-]{1,32}", label) is not None
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from signing import caller_entry  # noqa: E402
 
 
-def write_api_key(path: Path) -> str:
-    """Write a new 256-bit API key to `path` (0600, must not exist); return its SHA-256 hex."""
-    # A random token, not a human password: a fast hash is the right choice
-    api_key = secrets.token_urlsafe(32)
+def write_token(path: Path, label: str) -> str:
+    """Write a new 256-bit token to `path` (0600, must not exist); return its SIGNING_CALLERS entry."""
+    token = secrets.token_urlsafe(32)
+    entry = caller_entry(label, token)  # validates the label before anything is written
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as handle:
-        handle.write(api_key + "\n")
-    return hashlib.sha256(api_key.encode()).hexdigest()
+        handle.write(token + "\n")
+    return entry
 
 
 def main() -> int:
-    """Generate the API key described in the module docstring."""
-    if len(sys.argv) != 3 or not valid_label(sys.argv[2]):
+    """Generate the token described in the module docstring."""
+    if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
-        print("Label must be 1-32 letters, digits, '-' or '_'", file=sys.stderr)
         return 2
     path, label = Path(sys.argv[1]), sys.argv[2]
     if path.exists():
         print(f"Refusing to overwrite {path}", file=sys.stderr)
         return 1
-    digest = write_api_key(path)
-    print(f"API key : {path} (mode 0600) <- give it to {label}")
-    print(f"Append to SIGNING_API_KEY_HASHES: {label}:{digest}")
+    try:
+        entry = write_token(path, label)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+    print(f"Token   : {path} (mode 0600) <- give it to {label}")
+    print(f"Add to SIGNING_CALLERS: {entry}")
     return 0
 
 

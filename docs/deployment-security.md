@@ -60,7 +60,7 @@ off the internet so a problem on the public side cannot reach signing:
    in that case leave `SIGN_INTERNAL_ONLY=false`.
    SAP 等外部系统若必须经公网签名，请使用受 Cloudflare Access（Service Token）保护的独立域名，此时不要开启 `SIGN_INTERNAL_ONLY`。
 
-### Signing allowlist and per-caller keys / 签名白名单与独立 API key
+### Signing allowlist and per-caller tokens / 签名白名单与独立调用凭据
 
 - `SIGNING_ALLOWED_HOSTS=id.gs1.org,qr.example.com` – `/sign` refuses other hosts and
   `/verify` (and the MCP tool) report `host not allowed` for them, so a leaked API key cannot
@@ -72,10 +72,12 @@ off the internet so a problem on the public side cannot reach signing:
 
   ```bash
   python scripts/gen_api_key.py secrets/n8n.apikey n8n
-  # Append the printed entry: SIGNING_API_KEY_HASHES=default:<hash>,n8n:<hash>
+  # Add the printed entry: SIGNING_CALLERS=default:scrypt$...,n8n:scrypt$...
   ```
 
-  Old unlabelled entries keep working (logged as `key1`, `key2` ...).
+  Tokens are stored as scrypt hashes. The old `SIGNING_API_KEY_HASHES` (SHA-256) is no longer
+  accepted: startup fails with a hint until every caller has a new token in `SIGNING_CALLERS`.
+  旧的 `SIGNING_API_KEY_HASHES` 不再支持，需为每个调用方重新生成 token。
 
 ## 3. Rate limiting at the edge / 在 Cloudflare 边缘限流
 

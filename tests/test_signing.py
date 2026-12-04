@@ -2,7 +2,6 @@
 Tests for signed codes: signing.py, the /sign, /verify and JWKS endpoints, and key tooling.
 """
 
-import hashlib
 import io
 import os
 import subprocess  # nosec B404 - runs our own script in a temp dir
@@ -20,11 +19,12 @@ from PIL import Image
 import main
 import signing
 from codes import CodeError
-from signing import KeyRing, api_key_matches
+from signing import KeyRing
 
 DL = "https://id.gs1.org/01/09506000134352/10/ABC123?17=271231"
-API_KEY = "test-api-key"
-AUTH = {"Authorization": f"Bearer {API_KEY}"}
+TOKEN = "test-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+CALLER = signing.caller_entry("default", TOKEN)
 
 
 @pytest.fixture
@@ -37,9 +37,7 @@ def ring():
 def client(monkeypatch, ring):
     """Flask test client with signing configured."""
     monkeypatch.setattr(main, "keyring", ring)
-    monkeypatch.setattr(
-        main.config, "SIGNING_API_KEY_HASHES", hashlib.sha256(API_KEY.encode()).hexdigest()
-    )
+    monkeypatch.setattr(main, "callers", signing.parse_callers(CALLER))
     main.app.config["TESTING"] = True
     main.limiter.reset()
     with main.app.test_client() as client:
@@ -132,20 +130,30 @@ class TestKeyRing:
         assert key["kid"] == ring.signing_kid
         assert len(signing.unb64url(key["x"])) == 32
 
-    def test_api_key_matching(self):
-        """Test the constant-time hash comparison helper."""
-        digest = hashlib.sha256(b"k1").hexdigest()
-        assert api_key_matches("k1", ["other", digest.upper()])
-        assert not api_key_matches("k2", [digest])
-        assert not api_key_matches("k1", [])
+    def test_callers(self):
+        """Test scrypt caller entries: the right label, no match for other tokens."""
+        callers = signing.parse_callers(
+            f"{signing.caller_entry('sap', 'k1')}, {signing.caller_entry('n8n', 'k2')}"
+        )
+        assert signing.find_caller("k1", callers) == "sap"
+        assert signing.find_caller("k2", callers) == "n8n"
+        assert signing.find_caller("k3", callers) is None
+        assert signing.find_caller("k1", []) is None
 
-    def test_api_key_labels(self):
-        """Test labelled entries name the caller; bare hashes get a numbered label."""
-        k1, k2 = (hashlib.sha256(k).hexdigest() for k in (b"k1", b"k2"))
-        entries = [f"sap:{k1}", k2]
-        assert signing.api_key_label("k1", entries) == "sap"
-        assert signing.api_key_label("k2", entries) == "key2"
-        assert signing.api_key_label("k3", entries) is None
+    @pytest.mark.parametrize(
+        "text",
+        ["0" * 64, "sap:" + "0" * 64, "bad label:scrypt$AA$AA", "sap:scrypt$AA"],
+    )
+    def test_invalid_caller_entries_fail(self, text):
+        """Test that old SHA-256 entries and malformed ones are refused, not ignored."""
+        with pytest.raises(ValueError, match="scrypt"):
+            signing.parse_callers(text)
+
+    def test_old_env_var_fails_at_startup(self, monkeypatch):
+        """Test that SIGNING_API_KEY_HASHES makes startup fail with a migration hint."""
+        monkeypatch.setenv("SIGNING_API_KEY_HASHES", "0" * 64)
+        with pytest.raises(RuntimeError, match="gen_api_key"):
+            main.Config()
 
     def test_allowed_hosts(self, ring):
         """Test that an allowlist limits signing and verification to its hosts."""
@@ -218,14 +226,13 @@ class TestGenSigningKey:
         key = tmp_path / "secrets" / "signing_key.pem"
         result = self.run(key)
         assert result.returncode == 0, result.stderr
-        api_key_file = key.with_suffix(".apikey")
+        token_file = key.with_suffix(".apikey")
         assert os.stat(key).st_mode & 0o777 == 0o600
-        assert os.stat(api_key_file).st_mode & 0o777 == 0o600
-        api_key = api_key_file.read_text().strip()
-        assert api_key not in result.stdout  # never printed
-        printed = result.stdout.split("SIGNING_API_KEY_HASHES=")[1].strip()
-        assert printed == "default:" + hashlib.sha256(api_key.encode()).hexdigest()
-        assert signing.api_key_label(api_key, [printed]) == "default"
+        assert os.stat(token_file).st_mode & 0o777 == 0o600
+        token = token_file.read_text().strip()
+        assert token not in result.stdout  # never printed
+        printed = result.stdout.split("SIGNING_CALLERS=")[1].strip()
+        assert signing.find_caller(token, signing.parse_callers(printed)) == "default"
         assert KeyRing.from_files(str(key)).can_sign
 
     def test_refuses_to_overwrite(self, tmp_path):
@@ -253,10 +260,10 @@ class TestGenApiKey:
         path = tmp_path / "n8n.apikey"
         result = self.run(path, "n8n")
         assert result.returncode == 0, result.stderr
-        api_key = path.read_text().strip()
-        assert api_key not in result.stdout and os.stat(path).st_mode & 0o777 == 0o600
-        entry = result.stdout.split("SIGNING_API_KEY_HASHES: ")[1].strip()
-        assert signing.api_key_label(api_key, [entry]) == "n8n"
+        token = path.read_text().strip()
+        assert token not in result.stdout and os.stat(path).st_mode & 0o777 == 0o600
+        entry = result.stdout.split("SIGNING_CALLERS: ")[1].strip()
+        assert signing.find_caller(token, signing.parse_callers(entry)) == "n8n"
         assert self.run(path, "n8n").returncode == 1  # never overwritten
         assert self.run(tmp_path / "x", "bad label").returncode == 2
 
@@ -273,8 +280,9 @@ class TestApi:
 
     def test_sign_logs_caller_and_enforces_allowed_hosts(self, client, monkeypatch, caplog):
         """Test the caller label is logged and other hosts are refused."""
-        digest = hashlib.sha256(API_KEY.encode()).hexdigest()
-        monkeypatch.setattr(main.config, "SIGNING_API_KEY_HASHES", f"sap:{digest}")
+        monkeypatch.setattr(
+            main, "callers", signing.parse_callers(signing.caller_entry("sap", TOKEN))
+        )
         monkeypatch.setattr(
             main, "keyring", KeyRing(main.keyring.signing_key, allowed_hosts={"id.gs1.org"})
         )
@@ -285,9 +293,9 @@ class TestApi:
         assert response.status_code == 400
         assert "not allowed" in response.get_json()["error"]
 
-    def test_sign_requires_api_key(self, client):
+    def test_sign_requires_token(self, client):
         """Test 401 without, or with a wrong, Bearer key."""
-        for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": API_KEY}):
+        for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN}):
             response = client.post("/sign", json={"url": DL}, headers=headers)
             assert response.status_code == 401
             assert response.headers["WWW-Authenticate"] == "Bearer"

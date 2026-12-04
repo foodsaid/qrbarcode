@@ -46,10 +46,11 @@ class Config:
     # X-Forwarded-For / X-Forwarded-Proto are trusted so rate limits count real client IPs.
     # Only set this when the port is reachable through those proxies alone.
     PROXY_COUNT: int = 0
-    # Signed codes: PEM private key (Docker secret), retired public keys, API key hashes
+    # Signed codes: PEM private key (Docker secret), retired public keys, and the systems
+    # allowed to call /sign (label:scrypt$salt$hash entries from scripts/gen_api_key.py)
     SIGNING_KEY_FILE: str = ""
     SIGNING_PUBLIC_KEY_FILES: str = ""
-    SIGNING_API_KEY_HASHES: str = ""
+    SIGNING_CALLERS: str = ""
     # Hosts that /sign may sign and /verify accepts (comma-separated); empty = any https host
     SIGNING_ALLOWED_HOSTS: str = ""
     SIGN_RATE_LIMIT: str = "30 per minute"
@@ -75,9 +76,13 @@ class Config:
         self.SIGNING_PUBLIC_KEY_FILES = os.environ.get(
             "SIGNING_PUBLIC_KEY_FILES", self.SIGNING_PUBLIC_KEY_FILES
         )
-        self.SIGNING_API_KEY_HASHES = os.environ.get(
-            "SIGNING_API_KEY_HASHES", self.SIGNING_API_KEY_HASHES
-        )
+        if os.environ.get("SIGNING_API_KEY_HASHES"):
+            # The SHA-256 format is gone; fail loudly instead of rejecting every caller later
+            raise RuntimeError(
+                "SIGNING_API_KEY_HASHES is no longer supported: issue new keys with "
+                "scripts/gen_api_key.py and set SIGNING_CALLERS instead"
+            )
+        self.SIGNING_CALLERS = os.environ.get("SIGNING_CALLERS", self.SIGNING_CALLERS)
         self.SIGNING_ALLOWED_HOSTS = os.environ.get(
             "SIGNING_ALLOWED_HOSTS", self.SIGNING_ALLOWED_HOSTS
         )
@@ -112,7 +117,8 @@ limiter = Limiter(
     storage_uri="memory://",
 )
 
-# Fails at startup if a configured key file is missing or not Ed25519
+# Fail at startup if a configured key file is missing or not Ed25519, or a caller entry is bad
+callers = signing.parse_callers(config.SIGNING_CALLERS)
 keyring = signing.KeyRing.from_files(
     config.SIGNING_KEY_FILE, config.SIGNING_PUBLIC_KEY_FILES, config.SIGNING_ALLOWED_HOSTS
 )
@@ -256,12 +262,11 @@ def gs1_digital_link() -> Union[Response, Tuple[Response, int]]:
 
 
 def sign_caller() -> Optional[str]:
-    """Label of the Bearer API key in the Authorization header, or None if not authorized."""
+    """Label of the caller whose Bearer token is in the Authorization header, or None."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-    entries = [h for h in config.SIGNING_API_KEY_HASHES.split(",") if h.strip()]
     if scheme.lower() != "bearer" or not token:
         return None
-    return signing.api_key_label(token, entries)
+    return signing.find_caller(token, callers)
 
 
 @app.route("/sign", methods=["POST"])

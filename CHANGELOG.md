@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Signing allowlist: `SIGNING_ALLOWED_HOSTS` limits which hosts `/sign` signs and which `/verify` (and the MCP tool) accept as valid (`host not allowed` otherwise), so a leaked API key cannot vouch for a phishing domain; a warning is logged while it is unset
-- Per-caller API keys: `SIGNING_API_KEY_HASHES` takes `label:sha256` entries and `/sign` logs the caller's label; `scripts/gen_api_key.py` creates a key for one more caller (bare hashes still work)
+- **Breaking:** `/sign` callers are configured in `SIGNING_CALLERS` as `label:scrypt$salt$hash` entries (one token per calling system, created by `scripts/gen_api_key.py`; the label is logged on `/sign`). Tokens are stored as scrypt hashes instead of SHA-256; `SIGNING_API_KEY_HASHES` is no longer accepted and stops startup, so every caller needs a new token
 - `SIGN_INTERNAL_ONLY=true` makes `/sign` answer 404 to requests that came through a proxy, so signing can be kept to the Docker network / localhost
 - `docker-compose.yml` publishes the port on `127.0.0.1:8505` by default (was all interfaces); `docker-compose.internal.yml` (`QR_PUBLISH_PORT=false`) publishes none
 - `/metrics` is internal only (404 through Cloudflare / a proxy) and no longer lists configuration as JSON

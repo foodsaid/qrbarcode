@@ -4,8 +4,8 @@
 
 Writes the private key and a new API key (both mode 0600, never overwritten) and the
 public key next to it, then prints the key id and the SHA-256 of the API key to put in
-SIGNING_API_KEY_HASHES as ``label:hash`` (label defaults to "default"; add keys for further
-callers with scripts/gen_api_key.py). The API key is not printed, so it never lands in terminal
+SIGNING_CALLERS entry ``label:scrypt$salt$hash`` (label defaults to "default"; add tokens for
+further callers with scripts/gen_api_key.py). The token is not printed, so it never lands in terminal
 scrollback or CI logs; hand the .apikey file's content to the systems that sign, then
 delete the file. Keep all of these out of git.
 """
@@ -18,10 +18,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from signing import key_id  # noqa: E402
+from signing import caller_entry, key_id  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gen_api_key import valid_label, write_api_key  # noqa: E402
+from gen_api_key import write_token  # noqa: E402
 
 
 def main() -> int:
@@ -31,8 +31,10 @@ def main() -> int:
         return 2
     private_path = Path(sys.argv[1])
     label = sys.argv[2] if len(sys.argv) == 3 else "default"
-    if not valid_label(label):
-        print("Label must be 1-32 letters, digits, '-' or '_'", file=sys.stderr)
+    try:
+        caller_entry(label, "")  # check the label before any file is written
+    except ValueError as error:
+        print(error, file=sys.stderr)
         return 2
     public_path = private_path.with_suffix(".pub.pem")
     api_key_path = private_path.with_suffix(".apikey")
@@ -54,12 +56,12 @@ def main() -> int:
         )
     )
 
-    api_key_hash = write_api_key(api_key_path)
+    entry = write_token(api_key_path, label)
     print(f"Private key : {private_path} (mode 0600)")
     print(f"Public key  : {public_path}")
     print(f"API key     : {api_key_path} (mode 0600) <- give it to the systems that sign")
     print(f"Key id (kid): {key_id(key.public_key())}")
-    print(f"SIGNING_API_KEY_HASHES={label}:{api_key_hash}")
+    print(f"SIGNING_CALLERS={entry}")
     return 0
 
 

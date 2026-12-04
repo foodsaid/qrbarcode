@@ -251,14 +251,14 @@ It does **not** stop someone from photocopying a genuine code (that needs per-it
 
    ```bash
    python scripts/gen_signing_key.py secrets/signing_key.pem
-   # writes secrets/signing_key.apikey (0600; never printed) and prints the key id and SIGNING_API_KEY_HASHES=...
+   # writes secrets/signing_key.apikey (0600; never printed) and prints the key id and SIGNING_CALLERS=default:scrypt$...
    ```
 
-2. Put `SIGNING_API_KEY_HASHES=...` and `SIGNING_ALLOWED_HOSTS=` (the hosts your codes point to,
+2. Put `SIGNING_CALLERS=...` and `SIGNING_ALLOWED_HOSTS=` (the hosts your codes point to,
    e.g. `id.gs1.org`) in `.env` and redeploy. `scripts/deploy_local.sh` adds
    `docker-compose.signing.yml` automatically when `secrets/signing_key.pem` exists; the key is mounted
    read-only as a Docker secret. Give every further calling system its own labelled key:
-   `python scripts/gen_api_key.py secrets/n8n.apikey n8n`, then append the printed `n8n:<hash>`
+   `python scripts/gen_api_key.py secrets/n8n.apikey n8n`, then append the printed `n8n:scrypt$...` entry
    (comma-separated). Keep `/sign` off the public hostname: see
    [docs/deployment-security.md](docs/deployment-security.md).
 
@@ -562,7 +562,7 @@ Environment variables:
 | `GENERATE_RATE_LIMIT` | `50 per minute` | Limit per client IP on `/generate` |
 | `SIGNING_KEY_FILE` | *(empty)* | Ed25519 private key (PEM) for `POST /sign`, normally `/run/secrets/qr_signing_key` |
 | `SIGNING_PUBLIC_KEY_FILES` | *(empty)* | Comma-separated PEM public keys of retired keys, still accepted by `/verify` |
-| `SIGNING_API_KEY_HASHES` | *(empty)* | Comma-separated `label:sha256hex` entries of API keys allowed to sign (one per caller; the label is logged). Bare hashes still work |
+| `SIGNING_CALLERS` | *(empty)* | Comma-separated `label:scrypt$salt$hash` entries, one per system allowed to call `/sign` (created by `scripts/gen_api_key.py`; the label is logged). Replaces `SIGNING_API_KEY_HASHES`, which now stops startup |
 | `SIGNING_ALLOWED_HOSTS` | *(empty)* | Comma-separated hosts `/sign` may sign and `/verify` accepts, e.g. `id.gs1.org`. Empty = any https host (a warning is logged) |
 | `SIGN_INTERNAL_ONLY` | `false` | `true` = `/sign` answers 404 to requests that came through a proxy (Cloudflare, nginx) |
 | `LOG_FORMAT` | `text` | `json` = one JSON object per log line (compose default); both include the request ID |

@@ -15,6 +15,7 @@ someone from photocopying a genuine code.
 import base64
 import hashlib
 import hmac
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,23 +207,63 @@ class KeyRing:
         }
 
 
-def api_key_label(presented: str, entries: Iterable[str]) -> Optional[str]:
-    """
-    Label of the API key whose SHA-256 matches `presented`, or None.
+# Caller credentials: random bearer tokens, stored only as scrypt hashes. A token from
+# scripts/gen_api_key.py is 256 random bits, but the server cannot tell how an entry's token
+# was made, so it uses a memory-hard hash: a leaked SIGNING_CALLERS value cannot be
+# brute-forced cheaply even for a weak hand-made token. ~16 MiB and a few tens of ms per check.
+SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_LEN = 2**14, 8, 1, 32
+_LABEL = re.compile(r"[A-Za-z0-9_-]{1,32}")
+_B64 = r"[A-Za-z0-9_-]+"
+_ENTRY = re.compile(rf"(?P<label>[^:]*):scrypt\$(?P<salt>{_B64})\$(?P<hash>{_B64})")
 
-    Entries are ``label:sha256hex`` (one key per calling system, so logs show who signed and
-    one caller's key can be revoked alone) or a bare ``sha256hex`` (labelled ``key<N>``).
-    Every entry is compared in constant time.
+
+@dataclass(frozen=True)
+class Caller:
+    """One system allowed to call /sign: its label (logged) and its token's scrypt hash."""
+
+    label: str
+    salt: bytes
+    hashed: bytes
+
+
+def scrypt_hash(token: str, salt: bytes) -> bytes:
+    """scrypt(token, salt) with this module's parameters."""
+    return hashlib.scrypt(
+        token.encode(), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=SCRYPT_LEN
+    )
+
+
+def caller_entry(label: str, token: str) -> str:
+    """The ``label:scrypt$salt$hash`` entry for SIGNING_CALLERS (fresh random salt)."""
+    if not _LABEL.fullmatch(label):
+        raise ValueError("Label must be 1-32 letters, digits, '-' or '_'")
+    salt = os.urandom(16)
+    return f"{label}:scrypt${b64url(salt)}${b64url(scrypt_hash(token, salt))}"
+
+
+def parse_callers(text: str) -> List[Caller]:
     """
-    digest = hashlib.sha256(presented.encode()).hexdigest()
+    Parse SIGNING_CALLERS (comma-separated ``label:scrypt$salt$hash``). Raises ValueError.
+
+    Entries in the old SHA-256 format are refused instead of ignored, so a server that still
+    has them fails at startup rather than rejecting every caller later.
+    """
+    callers = []
+    for entry in filter(None, (e.strip() for e in text.split(","))):
+        match = _ENTRY.fullmatch(entry)
+        if not match or not _LABEL.fullmatch(match["label"]):
+            raise ValueError(
+                "SIGNING_CALLERS entries must be label:scrypt$salt$hash; create them with "
+                "scripts/gen_api_key.py (old SHA-256 entries are no longer accepted)"
+            )
+        callers.append(Caller(match["label"], unb64url(match["salt"]), unb64url(match["hash"])))
+    return callers
+
+
+def find_caller(token: str, callers: Iterable[Caller]) -> Optional[str]:
+    """Label of the caller whose token this is, or None. Checks every entry, in constant time."""
     found: Optional[str] = None
-    for number, entry in enumerate(e.strip() for e in entries):
-        label, _, hashed = entry.rpartition(":")
-        if hmac.compare_digest(digest, hashed.strip().lower()) and found is None:
-            found = label.strip() or f"key{number + 1}"
+    for caller in callers:
+        if hmac.compare_digest(scrypt_hash(token, caller.salt), caller.hashed) and found is None:
+            found = caller.label
     return found
-
-
-def api_key_matches(presented: str, allowed_sha256_hex: Iterable[str]) -> bool:
-    """Whether SHA-256(presented API key) matches one of the configured entries."""
-    return api_key_label(presented, allowed_sha256_hex) is not None
