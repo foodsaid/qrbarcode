@@ -9,12 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Signing allowlist: `SIGNING_ALLOWED_HOSTS` limits which hosts `/sign` signs and which `/verify` (and the MCP tool) accept as valid (`host not allowed` otherwise), so a leaked API key cannot vouch for a phishing domain; a warning is logged while it is unset
-- **Breaking:** `/sign` callers are configured in `SIGNING_CALLERS` as `label:scrypt$salt$hash` entries (one token per calling system, created by `scripts/gen_api_key.py`; the label is logged on `/sign`). Tokens are stored as scrypt hashes instead of SHA-256; `SIGNING_API_KEY_HASHES` is no longer accepted and stops startup, so every caller needs a new token
+- **Breaking:** `/sign` callers are configured in `SIGNING_CALLERS` as `label:scrypt$salt$hash` entries (one token per calling system, created by `scripts/gen_api_key.py`; the label is logged on `/sign`). Tokens are stored as scrypt hashes instead of SHA-256; `SIGNING_API_KEY_HASHES` is no longer accepted and stops startup, so existing tokens must be re-hashed (`scripts/gen_api_key.py` for a new one)
 - `SIGN_INTERNAL_ONLY=true` makes `/sign` answer 404 to requests that came through a proxy, so signing can be kept to the Docker network / localhost
 - `docker-compose.yml` publishes the port on `127.0.0.1:8505` by default (was all interfaces); `docker-compose.internal.yml` (`QR_PUBLISH_PORT=false`) publishes none
 - `/metrics` is internal only (404 through Cloudflare / a proxy) and no longer lists configuration as JSON
 - MCP `verify_signed_code`: JWKS URLs are cached for 5 minutes and redirects are refused (no https → http downgrade)
-- CI publishes the image to GHCR (`.github/workflows/image.yml`) with an SBOM and SLSA provenance, scans the pushed digest with Trivy and signs it with cosign; `scripts/deploy_local.sh pull <ref@sha256:...>` (`make docker-pull`) deploys only a signed digest, so the scanned image is the one that runs
 - Memory exhaustion under concurrent requests (16 parallel `ean13&scale=40` requests took the workers from 108 MB to 592 MB, past the 256 MB container limit): output images are now checked before rendering and limited to 4096 px per side and 8 megapixels (400 with a clear message); `scale` is limited to 1–20 (was 1–40)
 - gunicorn runs 1 worker (was 2; rendering is CPU-bound and the container has half a CPU), recycles it every ~500 requests, and the image sets `MALLOC_ARENA_MAX=2`. The same load now peaks at about 130 MB
 - Content rules (non-empty, length limits, ASCII-only Code 128) moved from `main.py` into `codes.render`, so the MCP `generate_code` tool enforces them too; it previously accepted 500-character Code 128 and empty QR content, and non-ASCII Code 128 raised a library error
@@ -29,8 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Request IDs: every response has `X-Request-ID` (the caller's if well-formed, else Cloudflare's `Cf-Ray`, else a new one) and every app and access log line carries it
 - `LOG_FORMAT=json` writes app and gunicorn access logs as one JSON object per line (compose default); `text` stays the default outside compose
 - Docker image runs on Python 3.14 (`python:3.14-slim`, pinned by digest) instead of 3.15, until 3.15 has matured; Dependabot no longer proposes Python minor/major bumps for the image. CI still tests 3.12–3.15
-- `docs/deployment-security.md`: Cloudflare Tunnel ingress that exposes only the public paths, Cloudflare rate limiting rule, internal signing, deploying by digest, offline `docker save` / `load`
-- `429` responses carry `Retry-After` (and `X-RateLimit-*` headers on every rate-limited endpoint) so clients such as n8n back off correctly
+- `docs/deployment-security.md`: Cloudflare Tunnel ingress that exposes only the public paths, Cloudflare rate limiting rule, internal signing
+- `429` responses carry `Retry-After` (and `X-RateLimit-*` headers on every rate-limited endpoint) so clients back off correctly
 - Error messages and `/metrics` list the types in a fixed order
 - `/generate` reports `QR code generation error` (not `Barcode ...`) when a `gs1qr` render fails
 - `/sign` ignores JSON booleans instead of turning `true` into the text `"True"`

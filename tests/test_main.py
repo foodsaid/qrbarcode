@@ -499,9 +499,9 @@ class TestRequestId:
 
     def test_caller_id_and_cf_ray_are_reused(self, client):
         """Test a well-formed caller ID is echoed, else Cloudflare's Cf-Ray is used."""
-        assert client.get("/health", headers={"X-Request-ID": "n8n-42"}).headers[
+        assert client.get("/health", headers={"X-Request-ID": "client-42"}).headers[
             "X-Request-ID"
-        ] == ("n8n-42")
+        ] == ("client-42")
         ray = {"Cf-Ray": "8f1e2d3c4b5a6978-SIN"}
         assert client.get("/health", headers=ray).headers["X-Request-ID"] == ray["Cf-Ray"]
 

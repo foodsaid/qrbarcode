@@ -133,16 +133,16 @@ class TestKeyRing:
     def test_callers(self):
         """Test scrypt caller entries: the right label, no match for other tokens."""
         callers = signing.parse_callers(
-            f"{signing.caller_entry('sap', 'k1')}, {signing.caller_entry('n8n', 'k2')}"
+            f"{signing.caller_entry('app1', 'k1')}, {signing.caller_entry('app2', 'k2')}"
         )
-        assert signing.find_caller("k1", callers) == "sap"
-        assert signing.find_caller("k2", callers) == "n8n"
+        assert signing.find_caller("k1", callers) == "app1"
+        assert signing.find_caller("k2", callers) == "app2"
         assert signing.find_caller("k3", callers) is None
         assert signing.find_caller("k1", []) is None
 
     @pytest.mark.parametrize(
         "text",
-        ["0" * 64, "sap:" + "0" * 64, "bad label:scrypt$AA$AA", "sap:scrypt$AA"],
+        ["0" * 64, "app1:" + "0" * 64, "bad label:scrypt$AA$AA", "app1:scrypt$AA"],
     )
     def test_invalid_caller_entries_fail(self, text):
         """Test that old SHA-256 entries and malformed ones are refused, not ignored."""
@@ -257,14 +257,14 @@ class TestGenApiKey:
 
     def test_labelled_key(self, tmp_path):
         """Test the printed entry matches the written key and carries the label."""
-        path = tmp_path / "n8n.apikey"
-        result = self.run(path, "n8n")
+        path = tmp_path / "app2.apikey"
+        result = self.run(path, "app2")
         assert result.returncode == 0, result.stderr
         token = path.read_text().strip()
         assert token not in result.stdout and os.stat(path).st_mode & 0o777 == 0o600
         entry = result.stdout.split("SIGNING_CALLERS: ")[1].strip()
-        assert signing.find_caller(token, signing.parse_callers(entry)) == "n8n"
-        assert self.run(path, "n8n").returncode == 1  # never overwritten
+        assert signing.find_caller(token, signing.parse_callers(entry)) == "app2"
+        assert self.run(path, "app2").returncode == 1  # never overwritten
         assert self.run(tmp_path / "x", "bad label").returncode == 2
 
 
@@ -281,14 +281,14 @@ class TestApi:
     def test_sign_logs_caller_and_enforces_allowed_hosts(self, client, monkeypatch, caplog):
         """Test the caller label is logged and other hosts are refused."""
         monkeypatch.setattr(
-            main, "callers", signing.parse_callers(signing.caller_entry("sap", TOKEN))
+            main, "callers", signing.parse_callers(signing.caller_entry("app1", TOKEN))
         )
         monkeypatch.setattr(
             main, "keyring", KeyRing(main.keyring.signing_key, allowed_hosts={"id.gs1.org"})
         )
         caplog.set_level("INFO", logger="main")
         assert client.post("/sign", json={"url": DL}, headers=AUTH).status_code == 200
-        assert any("caller=sap" in r.getMessage() for r in caplog.records)
+        assert any("caller=app1" in r.getMessage() for r in caplog.records)
         response = client.post("/sign", json={"url": "https://phish.example/x"}, headers=AUTH)
         assert response.status_code == 400
         assert "not allowed" in response.get_json()["error"]

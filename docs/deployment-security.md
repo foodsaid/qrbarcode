@@ -46,19 +46,9 @@ off the internet so a problem on the public side cannot reach signing:
    any request that came through a proxy (it carries `Cf-Connecting-Ip` / `X-Forwarded-For`),
    so it stays internal even if the ingress rule is changed by mistake.
    应用侧开关：`SIGN_INTERNAL_ONLY=true` 时，经过代理的 `/sign` 请求一律 404。
-3. **Internal callers** – n8n (container) joins the network and calls the service directly:
-   内部调用方（如 n8n 容器）加入同一网络直接调用：
-
-   ```bash
-   docker network connect qrnetwork onedp-wf
-   docker network connect qrnetwork onedp-wf-worker
-   # n8n HTTP node: POST http://qr-service:8080/sign
-   ```
-
-   An external caller such as SAP that must sign over the internet goes through a separate
-   hostname protected by **Cloudflare Access** (service token), not the public hostname;
-   in that case leave `SIGN_INTERNAL_ONLY=false`.
-   SAP 等外部系统若必须经公网签名，请使用受 Cloudflare Access（Service Token）保护的独立域名，此时不要开启 `SIGN_INTERNAL_ONLY`。
+3. **Internal callers** – anything that signs runs on this host or joins the `qrnetwork`
+   Docker network and calls `http://qr-service:8080/sign` directly.
+   需要签名的程序在本机或加入 `qrnetwork` 网络后直接调用。
 
 ### Signing allowlist and per-caller tokens / 签名白名单与独立调用凭据
 
@@ -71,8 +61,8 @@ off the internet so a problem on the public side cannot reach signing:
   每个调用方一个带标签的 key：
 
   ```bash
-  python scripts/gen_api_key.py secrets/n8n.apikey n8n
-  # Add the printed entry: SIGNING_CALLERS=default:scrypt$...,n8n:scrypt$...
+  python scripts/gen_api_key.py secrets/<name>.apikey <name>
+  # Add the printed entry: SIGNING_CALLERS=default:scrypt$...,<name>:scrypt$...
   ```
 
   Tokens are stored as scrypt hashes. The old `SIGNING_API_KEY_HASHES` (SHA-256) is no longer
@@ -95,34 +85,7 @@ Cloudflare **WAF rate limiting rule** (Security → WAF → Rate limiting rules)
 Cloudflare blocks before requests reach the tunnel, so floods never cost CPU or memory here.
 Clients that respect `Retry-After` (sent on the app's 429s) back off by themselves.
 
-## 4. Deploying the CI-built image / 部署 CI 构建的镜像
-
-`.github/workflows/image.yml` builds the image on every push to `main` and every `v*` tag,
-pushes it to `ghcr.io/foodsaid/qrbarcode` with an SBOM and SLSA provenance, scans the pushed
-digest with Trivy and signs it with cosign (keyless). Deploy that digest so the image that was
-scanned is the image that runs:
-CI 构建、扫描、签名后按 digest 部署，保证上线的就是扫描过的镜像：
-
-```bash
-# digest from the workflow run summary
-make docker-pull REF=ghcr.io/foodsaid/qrbarcode@sha256:<digest>
-```
-
-`pull` refuses tags (digests only) and verifies the cosign signature against this repository's
-workflow before deploying; `rollback` and the local `deploy` build keep working as before.
-Needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on the host.
-If the GHCR package is private, run `docker login ghcr.io` first (or make the package public
-under the repository's Packages settings).
-
-Offline host / 离线主机:
-
-```bash
-docker pull ghcr.io/foodsaid/qrbarcode@sha256:<digest>
-docker save ghcr.io/foodsaid/qrbarcode@sha256:<digest> | gzip > qr-service.tar.gz
-# on the target: gunzip -c qr-service.tar.gz | docker load, then tag it qr-service:stable
-```
-
-## 5. Observability / 可观测性
+## 4. Observability / 可观测性
 
 - `LOG_FORMAT=json` (compose default): one JSON object per line for app and access logs,
   each with `request_id`. The ID is the caller's `X-Request-ID` (if plain), else Cloudflare's
