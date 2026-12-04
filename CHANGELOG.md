@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log injection: CR/LF in a request path are escaped in both the app's 404 log line and gunicorn's access log, so a crafted URL cannot forge log lines
 - `DEBUG=true` (`make run-dev`) binds `127.0.0.1` only, so the Werkzeug debugger is never reachable from the network
 - GS1 `domain` must have a numeric port (if any) and a path of plain segments (letters, digits, `. _ ~ -`); `https://evil.example:abc/p q` and similar no longer produce invalid Digital Links
+- Reviewed DOMPurify advisories GHSA-hrxw-jjj6-2g2j and GHSA-qm7q-q8h9-jg8q (published 2026-12-03, `SAFE_FOR_TEMPLATES` bypasses) in the vendored Swagger UI: not reachable, since Swagger UI never enables `SAFE_FOR_TEMPLATES`; allowlisted until a Swagger UI release bundles DOMPurify 3.5.0+
 - CI, `make` and pre-commit now run flake8, black, isort, mypy and bandit on every module and `scripts/`, not only `main.py`
 
 ### Changed
