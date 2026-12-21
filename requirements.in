@@ -9,7 +9,7 @@ python-barcode==0.16.1
 # Data Matrix, EAN-13 and GS1 symbols (bundles libzint)
 zxing-cpp==3.2.0.post1
 # Ed25519 signatures for anti-counterfeit codes
-cryptography==50.0.2
+cryptography==51.0.1
 
 # Security floors for transitive dependencies (OSV, 2026-10-25).
 # These are allowed to be newer than the 14-day cooldown in `make lock`.
