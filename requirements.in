@@ -7,7 +7,7 @@ qrcode[pil]==8.2
 gunicorn==27.0.1
 python-barcode==0.16.1
 # Data Matrix, EAN-13 and GS1 symbols (bundles libzint)
-zxing-cpp==3.2.0.post1
+zxing-cpp==3.2.1
 # Ed25519 signatures for anti-counterfeit codes
 cryptography==50.0.2
 
